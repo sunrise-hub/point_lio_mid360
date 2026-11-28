@@ -5,6 +5,7 @@
 /.agents/
 /.aws/
 /.codex/
+/.vscode/
 
 # Local session notes and helper scripts.
 /session2.md

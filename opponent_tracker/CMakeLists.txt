@@ -12,6 +12,19 @@ find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
+find_package(vehicle_tracking_interfaces REQUIRED)
+
+add_executable(opponent_tracker src/main.cpp)
+
+ament_target_dependencies(
+  opponent_tracker
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  visualization_msgs
+  pcl_conversions
+  vehicle_tracking_interfaces
+)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -24,5 +37,10 @@ if(BUILD_TESTING)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 endif()
+
+install(
+  TARGETS opponent_tracker
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 ament_package()
