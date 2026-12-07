@@ -2,11 +2,29 @@
 第一版方案：
     1 先订阅/cloud_registered话题，获取当前帧的点云信息
 
-    2 先只用先验图进行处理
+    2 先只用先验图进行处理 (点云的对齐还没有处理处理) 以那个柱子作为坐标原点的化 需要初始化时 dt35模块提供当前小车在场地上的位置 以便进行转换
 
-    3 做ROI、背景差分、聚类
+    3 背景差分、做ROI(刚刚了解到这个ROI是叫做region of interest)、聚类 （上一步骤还没实现，先按照点云都已经转换到以柱子为中心的坐标系下）
+      
+        背景差分:两种方法 体素/Kdtree 现在先考虑体素方法（速度会快一点 现在每一轮都只有40ms时间，给后面留点余量） 现在好像有点粗糙 比如要是实际图和静态图没有对上 偏了一点 出现一些点没有消除掉 后续要怎么处理呢 
+      
+        ROI:就是直接去掉那些矩形框里面的
+      
+        聚类：待我好好学习 突然想到 既然我只需要输出xy（z坐标的话 其实可以根据xy坐标以及小车的id推断出来 而且在决策模块中 这个坐标大概是用处不大的）既然如此 那我就可以直接投影下来（要处理好地面的点云 防止污染）
+           有很多种方法：比如欧式距离聚类、DBSCAN、Kmeans、MeanShift、基于图的聚类、超体素聚类。
+           现在的思路是：转化成栅格后，每一个栅格维护点集、count、z_min、z_max、z_mean等信息，（点云的z轴信息也可以作为一个过滤标准）
+                       设置一个栅格密度阈值，低于这个阈值的栅格去掉
+                       然后寻找连通域（这个思路和之前leetcode上的一道题思路差不多 bfs应该就可以）
+                       再设定一个连通域栅格数下限，低于这个阈值的连通域去掉（主要是为了去除小噪点） 保守一点 设置小一点 后续还有处理
+                       下面这两个先不搞
+                     -  然后面积也设置一个阈值 连通域面积下限(算2d包围盒)（看车子实际情况确定，还需要考虑上小车夹取块时候的情况） 
+                     -  再搞一个置信度（考虑）
 
-    4 简单车辆筛选（硬编码）认为只有在特定区域内的点云簇才是块
+                       --- 会不会参数过多(?)
+
+
+            
+    4 简单车辆筛选（硬编码） 在哪块区域是自家的车 哪块是别人的车 再根据高度信息来确定Br 
     
     5 车辆跟踪（卡尔曼滤波等）
 
@@ -15,22 +33,38 @@
                 先看看现在处理耗时，再决定要不要加上多线程（这时候，卡尔曼滤波部分要加锁）
 */
 
-
+/*
+滴当前的包名字：opponent_tracker 
+可执行文件名字：opponent_tracker
+当前节点的名字：vehicle_tracker_node
+订阅的话题名字：/cloud_registered
+发布的话题名字：/tracked_vehicles
+*/
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
-#include <pcl/point_cloud.h>
-#include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <functional> // for std::bind, std::placeholders
 #include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 #include "vehicle_tracking_interfaces/msg/tracked_vehicle.hpp"
+#include "priorMap.hpp"
+#include "common_types.hpp"
 
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node") {
         //声明参数并存到成员
-        pushlish_hz_=this->declare_parameter<double>("pushlish_hz_",40.0);
+        publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
+        prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
+        
+        // 初始化地图
+        try{
+            prior_map_stage_.loadPriorMap(prior_map_path_);
+        }catch(const std::exception& e){
+            RCLCPP_FATAL(this->get_logger(),"先验地图加载失败：%s",e.what());
+            throw; // 没有做处理，继续将异常往外抛 
+        }
+
         // 创建订阅者
         subscription_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
             "/cloud_registered",          // 话题名
@@ -39,7 +73,7 @@ public:
         );
         // 创建timer
         timer_ = this->create_wall_timer(
-            std::chrono::duration<double>(1.0/pushlish_hz_),
+            std::chrono::duration<double>(1.0/publish_hz_),
             std::bind(&VehicleTrackingNode::timerCallback,this)
         );
         // 创建发布者
@@ -53,20 +87,27 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subscription_;
     rclcpp::Publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
-    double pushlish_hz_ ;
+    PriorMapStage prior_map_stage_;
+    std::string prior_map_path_;
+    double publish_hz_ ;
+
     
     void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-        pcl::PointCloud<pcl::PointXYZI> cloud;
-        pcl::fromROSMsg(*msg, cloud); //fromROSMsg 会做完整拷贝 
-
-        RCLCPP_INFO(this->get_logger(), "收到点云: %zu 个点", cloud.size());
+        CloudT::Ptr cloud_ptr = std::make_shared<CloudT>();;
+        pcl::fromROSMsg(*msg, *cloud_ptr); //fromROSMsg 会做完整拷贝 
+        RCLCPP_INFO(this->get_logger(), "收到点云: %zu 个点", cloud_ptr->size());
+        // 第二步：获取先验图的点云 
+        const CloudT::Ptr& prior_cloud_ptr = prior_map_stage_.getPriorMap();
+        // 第三步：背景差分、ROI、聚类 （）
         
         /*
         这里放2-4步的处理和第五步的update
         */
     }
     void timerCallback(){
-
+        /*
+        predict和发布
+        */
     }
 };
 

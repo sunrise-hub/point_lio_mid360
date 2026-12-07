@@ -14,7 +14,10 @@ find_package(visualization_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(vehicle_tracking_interfaces REQUIRED)
 
-add_executable(opponent_tracker src/main.cpp)
+add_executable(opponent_tracker 
+      src/main.cpp
+      src/priorMap.cpp    
+)
 
 ament_target_dependencies(
   opponent_tracker

@@ -6,6 +6,8 @@
 /.aws/
 /.codex/
 /.vscode/
+/制作先验地图
+
 
 # Local session notes and helper scripts.
 /session2.md
