@@ -44,6 +44,8 @@ struct Cluster {
     int max_gy = std::numeric_limits<int>::lowest();
     float mean_x = 0 ; // 该簇的坐标x平均 
     float mean_y = 0 ; // 该簇的坐标y平均
+    float variance_x = 0; // 该簇所有点在x方向的方差
+    float variance_y = 0; // 该簇所有点在y方向的方差
     float z_min = std::numeric_limits<float>::max();
     float z_max = std::numeric_limits<float>::lowest();
     std::vector<int> point_indices; // 存储属于该簇的点的索引

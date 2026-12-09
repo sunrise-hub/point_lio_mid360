@@ -127,6 +127,17 @@ std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { /
             }
             cluster.mean_x = sum_x / cluster.point_indices.size();
             cluster.mean_y = sum_y / cluster.point_indices.size();
+            double squared_sum_x = 0.0;
+            double squared_sum_y = 0.0;
+            for (int point_index : cluster.point_indices) {
+                const auto& point = input->points[point_index];
+                const double dx = point.x - cluster.mean_x;
+                const double dy = point.y - cluster.mean_y;
+                squared_sum_x += dx * dx;
+                squared_sum_y += dy * dy;
+            }
+            cluster.variance_x = squared_sum_x / cluster.point_indices.size();
+            cluster.variance_y = squared_sum_y / cluster.point_indices.size();
             clusters.push_back(cluster);
         }
     }

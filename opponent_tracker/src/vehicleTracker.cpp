@@ -2,6 +2,8 @@
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 #include <cmath>
 #include <stdexcept>
+#include <utility>
+#include <Eigen/Core>
 
 
 VehicleTracker::VehicleTracker(TrackerConfig config) : config_(config) {
@@ -23,6 +25,23 @@ VehicleTracker::VehicleTracker(TrackerConfig config) : config_(config) {
 
 void VehicleTracker::setInL1(bool value) {
     in_L1 = value;
+}
+
+const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vector<InitialCandidate>& tentative_candidates,const std::vector<InitialCandidate>& current_candidates) const {
+    const InitialCandidate* best = nullptr;
+    double best_distance_squared = config_.tentative_gate_m * config_.tentative_gate_m;
+    for (const auto& previous : tentative_candidates) {
+        for (const auto& current : current_candidates) {
+            const double dx = current.x - previous.x;
+            const double dy = current.y - previous.y;
+            const double distance_squared = dx * dx + dy * dy;
+            if (distance_squared <= best_distance_squared) {
+                best = &current;
+                best_distance_squared = distance_squared;
+            }
+        }
+    }
+    return best;
 }
 
 
@@ -72,9 +91,9 @@ bool VehicleTracker::initialize(const std::vector<Cluster>& cluster_vec,int id,d
     track.kf.initialize(candidate->x,
                         candidate->y,
                         pointcloud_time_s,
-                        config_.process_acceleration_std,
                         config_.position_variance,
-                        config_.velocity_variance);
+                        config_.velocity_variance,
+                        config_.process_acceleration_std);
     track.initialized = true;
     track.last_update_s = pointcloud_time_s;
     track.missed_frames = 0;
@@ -82,27 +101,11 @@ bool VehicleTracker::initialize(const std::vector<Cluster>& cluster_vec,int id,d
     return true;
 }
 
-const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vector<InitialCandidate>& tentative_candidates,const std::vector<InitialCandidate>& current_candidates) const {
-    const InitialCandidate* best = nullptr;
-    double best_distance_squared = config_.tentative_gate_m * config_.tentative_gate_m;
-    for (const auto& previous : tentative_candidates) {
-        for (const auto& current : current_candidates) {
-            const double dx = current.x - previous.x;
-            const double dy = current.y - previous.y;
-            const double distance_squared = dx * dx + dy * dy;
-            if (distance_squared <= best_distance_squared) {
-                best = &current;
-                best_distance_squared = distance_squared;
-            }
-        }
-    }
-    return best;
-}
 
 
 // ==========================================================================
 
-void VehicleTracker::update(const std::vector<Cluster>& clusters,double pointcloud_time_s,const CloudT::Ptr& point_cloud) {
+void VehicleTracker::update(const std::vector<Cluster>& clusters,double pointcloud_time_s) {
 
     // 将clusters分好类
     std::vector<Cluster> self_tr;
@@ -123,6 +126,11 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters,double pointclo
 
     // 尝试初始化。已经初始化的轨迹留给后续的数据关联和 update 部分处理。
     for (auto& track : tracks_) {
+        if(track.missed_frames>config_.max_missed_frame){ // 如果丢失帧过多，重零开始，再尝试初始化（这个点有待斟酌 是否要reset kf）
+            track.initialized=false;
+            track.kf.reset();
+            track.missed_frames=0;
+        }
         if (track.initialized) {
             continue;
         }
@@ -135,17 +143,73 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters,double pointclo
         }
     }
 
-    // 筛选簇的逻辑 
+    // 筛选簇 后 更新
     for (auto& track : tracks_){
+        std::vector<Cluster>* cur_cluster_vec = nullptr;
+        if(track.id==vehicle_ids::TR_SELF) cur_cluster_vec=&self_tr;
+        else if(track.id==vehicle_ids::TR_OTHER) cur_cluster_vec=&other_tr;
+        else if(track.id==vehicle_ids::BR_OTHER) cur_cluster_vec=&other_br;
+        
         if(!track.initialized) continue;
-        auto estimate = track.kf.propagatedTo (pointcloud_time_s);
-        if(estimate==std::nullopt) continue; 
-        Eigen::Matrix<double, 2, 1> predictedMeasure = track.kf.get_H() * estimate->state ; // H_ * X_ 
-        //Eigen::Matrix<double, 2, 2> S = track.kf.predictedMeasurementCovariance(); // 这边传入的是当前簇的x y方差
+
+        track.missed_frames++;
+
+        if(cur_cluster_vec == nullptr) continue; // 未知id 前面也有处理了
+        if(cur_cluster_vec->empty()) continue;
+        if (!track.kf.predictTo(pointcloud_time_s)) continue;
+        
+        Eigen::Matrix<double, 2, 1> predictedMeasure = track.kf.get_H() * track.kf.state(); // H_ * X_
+        std::vector<Cluster> filtered_clusters;
+        filtered_clusters.reserve(cur_cluster_vec->size());
+        const Cluster* best_cluster = nullptr;
+        double min_distance = INFINITY;
+        // 挨个计算马氏距离
+        for (const auto& cluster : *cur_cluster_vec){
+            Eigen::Matrix<double, 2, 2> S = track.kf.predictedMeasurementCovariance(cluster.variance_x,cluster.variance_y); // 这边传入的是当前簇的x y方差
+            Eigen::Matrix<double, 2, 1> innovation(
+                cluster.mean_x - predictedMeasure(0),
+                cluster.mean_y - predictedMeasure(1));
+
+            Eigen::LDLT<Eigen::Matrix<double, 2, 2>> solver(S);
+            if (solver.info() != Eigen::Success) continue;
+
+            Eigen::Matrix<double, 2, 1> solved_innovation = solver.solve(innovation);
+            double mahalanobis_distance_squared = innovation.dot(solved_innovation);
+            if (std::isfinite(mahalanobis_distance_squared) && mahalanobis_distance_squared <= config_.max_mahalanobis_distance) {
+                filtered_clusters.push_back(cluster);
+                if (best_cluster == nullptr || mahalanobis_distance_squared < min_distance) {
+                    min_distance = mahalanobis_distance_squared;
+                    best_cluster = &cluster;
+                }
+            }
+        }
+        if (best_cluster == nullptr) continue;
+
+        // 移动 filtered_clusters 会让 best_cluster 失效，所以先复制选中的簇。
+        const Cluster selected_cluster = *best_cluster;
+        *cur_cluster_vec = std::move(filtered_clusters);
+        
+        // 执行 kf update
+        track.kf.update(selected_cluster.mean_x,selected_cluster.mean_y,pointcloud_time_s,selected_cluster.variance_x,selected_cluster.variance_y);
+        track.last_update_s = pointcloud_time_s; 
+
+        track.missed_frames-- ; // 和 上面的++对应 
     }
 }
 
-std::vector<TrackedTarget> VehicleTracker::snapshot(double /*now_s*/) const {
-    // 只读预测和发布将在完成数据关联与卡尔曼更新后实现。
-    return {};
+std::vector<TrackedTarget> VehicleTracker::snapshot(double pointcloud_time_s) const {
+    std::vector<TrackedTarget> target_vec ; 
+    for (const auto& track : tracks_){
+        TrackedTarget cur_target;
+        const auto& estimate = track.kf.propagatedTo(pointcloud_time_s);
+        cur_target.id=track.id;
+        cur_target.age_since_update = pointcloud_time_s - track.last_update_s ; 
+        cur_target.x=estimate->state(0);
+        cur_target.y=estimate->state(1);
+        // Eigen::Matrix<double, 4, 1> state = estimate->state ; 
+        // Eigen::Matrix<double, 4, 4> covariance = estimate->covariance ;   
+        target_vec.emplace_back(cur_target);
+    }
+    
+    return target_vec;
 }

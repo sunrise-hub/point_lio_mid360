@@ -21,6 +21,7 @@ struct Tracker{
     bool initialized; // 是否已经初始化
     std::size_t missed_frames = 0; // 该跟踪器连续丢失的帧数
     double last_update_s = 0.0;    // 该跟踪器最后一次更新的时间戳
+    
     std::vector<InitialCandidate> tentative_candidates; // 第一次看到候选时先不直接初始化，而把候选集合暂存下来 下一帧仍然看到同一目标后，才正式初始化卡尔曼滤波器。
     double tentative_time_s = 0.0; 
 };
@@ -44,7 +45,7 @@ struct TrackerConfig {
 
     double max_mahalanobis_distance = 9.4877; // 马氏距离平方的阈值 假设正常数据服从多元正态分布，其距离平方服从卡方分布，通常取95%置信区间作为阈值
     
-    int max_misse_frame=-1;
+    int max_missed_frame=1000;  // 先随便设一个值
 
 };
 
@@ -58,9 +59,9 @@ public:
     // 尝试使用指定 ID 的候选簇初始化对应滤波器 第一次调用通常只记录 tentative，第二次连续有效观测才真正初始化。
     bool initialize(const std::vector<Cluster>& cluster_vec,int id,double pointcloud_time_s);
 
-    void update(const std::vector<Cluster>& clusters,double pointcloud_time_s,const CloudT::Ptr& point_cloud);
+    void update(const std::vector<Cluster>& clusters,double pointcloud_time_s);
 
-    std::vector<TrackedTarget> snapshot(double now_s) const;
+    std::vector<TrackedTarget> snapshot(double pointcloud_time_s) const;
 
 private:
     // 从当前帧候选和上一帧 tentative 候选中，找到时间、空间最一致的配对。
