@@ -29,28 +29,35 @@ struct GridCell {
     float z_min = std::numeric_limits<float>::max();
     float z_max = std::numeric_limits<float>::lowest();
     float z_sum = 0.f;
+    float x_sum = 0.f;
+    float y_sum = 0.f;
     std::vector<int> point_indices;
     bool empty() const { return point_indices.empty(); }
 };
 
 struct Cluster {
+    int id = -1; // 该簇的id
     int grid_count = 0; // 该簇包含的格子数量
     int min_gx = std::numeric_limits<int>::max();
     int max_gx = std::numeric_limits<int>::lowest();
     int min_gy = std::numeric_limits<int>::max();       
     int max_gy = std::numeric_limits<int>::lowest();
+    float mean_x = 0 ; // 该簇的坐标x平均 
+    float mean_y = 0 ; // 该簇的坐标y平均
     float z_min = std::numeric_limits<float>::max();
     float z_max = std::numeric_limits<float>::lowest();
     std::vector<int> point_indices; // 存储属于该簇的点的索引
 };
 
+
+// 这个类输出三个区域的多个点云簇
 class vehicleExtraction{
 public:
     double voxel_size_; // 体素大小
     int min_grid_points_=5; // 栅格内最小点数，主要是为了排除一些噪声点
     int min_grid_nums_=3;// 连通域最小栅格数，同上
 
-    explicit vehicleExtraction(const CloudT::Ptr& prior_cloud_ptr,double voxel_size); // explicit 防止隐式转换
+    explicit vehicleExtraction(const CloudT::Ptr& prior_cloud_ptr,double voxel_size,bool isRed); // explicit 防止隐式转换
 
     void initSet(); // 初始化set 只用一次就行
 
@@ -59,6 +66,8 @@ public:
     CloudT::Ptr roiProcess(const CloudT::Ptr& input); // 用bgDiff的输出作为输入
 
     std::vector<Cluster> clustering(const CloudT::Ptr& input); // 点云聚类
+
+    void setClusterId (std::vector<Cluster>& clusters) ;
 
 private:
     CloudT::ConstPtr prior_cloud_ptr_;  // constPtr 类型 只能改变指针朝向 不能改变指针所指的对象的数据
@@ -74,6 +83,9 @@ private:
     Rect L1_1,L1_2,L1_3,L1_4 ;  // L1的四个角落的建塔处
     Rect L1_share_1,L1_share_2;  // L1的两个公共区
     Rect L2_1,L2_2,L2_3,L2_4;    // L2的四个区域
+    Rect groud_red,ground_blue; // 红方的地面 蓝方的地面
+    Rect total_L1;             // L1的总区域 
+    bool isRed_; // 红方为false 对应y坐标>0 
 
     int64_t getVoxelKey(const pcl::PointXYZI& point) const;
 };

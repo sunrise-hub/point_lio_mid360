@@ -4,20 +4,14 @@
 #include <string>
 
 
-KalmanFilter::KalmanFilter(double process_acceleration_std)
-    : process_acceleration_std_(process_acceleration_std) {
-    validatePositive(process_acceleration_std_, "process_acceleration_std");
-    H_.setZero();
-    H_(0, 0) = 1.0;
-    H_(1, 1) = 1.0;
-    reset();
-}
+KalmanFilter::KalmanFilter() {}
 
 void KalmanFilter::initialize(double px,
                               double py,
                               double timestamp_s,
                               double position_variance,
                               double velocity_variance,
+                              double process_acceleration_std,
                               double vx,
                               double vy) {
     validateFinite(px, "px");
@@ -40,10 +34,15 @@ void KalmanFilter::initialize(double px,
     P_(2, 2) = velocity_variance;
     P_(3, 3) = velocity_variance;
 
+    H_.setZero();
+    H_(0, 0) = 1.0;
+    H_(1, 1) = 1.0;
+
     F_.setIdentity();
     Q_.setZero();
     R_.setIdentity();
 
+    process_acceleration_std_=process_acceleration_std;
     timestamp_s_ = timestamp_s;
     initialized_ = true;
 
@@ -142,9 +141,7 @@ bool KalmanFilter::update(double px,
         return false;
     }
 
-    const Eigen::Matrix<double, 4, 2> K =
-        P_ * H_.transpose() *
-        solver.solve(Eigen::Matrix<double, 2, 2>::Identity());
+    const Eigen::Matrix<double, 4, 2> K = P_ * H_.transpose() * solver.solve(Eigen::Matrix<double, 2, 2>::Identity());
 
     x_ += K * innovation;
 
@@ -174,9 +171,7 @@ void KalmanFilter::setProcessAccelerationStd(double value) {
     process_acceleration_std_ = value;
 }
 
-Eigen::Matrix<double, 2, 2> KalmanFilter::predictedMeasurementCovariance(
-    double position_variance_x,
-    double position_variance_y) const {
+Eigen::Matrix<double, 2, 2> KalmanFilter::predictedMeasurementCovariance(double position_variance_x, double position_variance_y) const {
     validatePositive(position_variance_x, "position_variance_x");
     validatePositive(position_variance_y, "position_variance_y");
 
@@ -187,6 +182,8 @@ Eigen::Matrix<double, 2, 2> KalmanFilter::predictedMeasurementCovariance(
 
     return H_ * P_ * H_.transpose() + R;
 }
+
+//================================================================================================
 
 double KalmanFilter::processAccelerationStd() const {
     return process_acceleration_std_;
@@ -212,8 +209,8 @@ double KalmanFilter::timestamp_s() const {
     return timestamp_s_;
 }
 
-Eigen::Matrix<double, 2, 1> KalmanFilter::predictedMeasurement() const {
-    return H_ * x_;
+Eigen::Matrix<double, 2, 4> KalmanFilter::get_H() const {
+    return H_;
 }
 
 const Eigen::Matrix<double, 2, 1>& KalmanFilter::lastInnovation() const {
@@ -232,16 +229,18 @@ bool KalmanFilter::isInitialized() const {
     return initialized_;
 }
 
+//================================================================================================
+
 void KalmanFilter::buildTransitionAndProcessNoise(
     double dt,
     double process_acceleration_std,
     Eigen::Matrix<double, 4, 4>& F,
     Eigen::Matrix<double, 4, 4>& Q) {
+  
     const double dt2 = dt * dt;
     const double dt3 = dt2 * dt;
     const double dt4 = dt2 * dt2;
-    const double q_a2 =
-        process_acceleration_std * process_acceleration_std;
+    const double q_a2 =  process_acceleration_std * process_acceleration_std;
 
     F.setIdentity();
     F(0, 2) = dt;

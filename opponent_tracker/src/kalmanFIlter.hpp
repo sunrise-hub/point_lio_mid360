@@ -1,20 +1,19 @@
 #pragma once
 
 /*
- * 二维匀速（Constant Velocity, CV）卡尔曼滤波器。
- *
- * 状态向量：
- *     x = [px, py, vx, vy]^T
- *
- * 量测向量：
- *     z = [px, py]^T
- *
- * 其中位置和速度都位于固定场地坐标系，而不是自车坐标系。
- * 自车运动不会直接进入滤波器，/cloud_registered 已经将点云转换到场地系。
- *
- * 本文件暂时同时存放类声明和实现，后续确定对外接口后再拆成头文件和源文件。
- * 该类不是线程安全的：如果以后点云回调和定时器在不同线程运行，
- * 调用方需要为同一个滤波器实例加锁。
+    二维匀速（Constant Velocity, CV）卡尔曼滤波器。
+
+    状态向量：
+        x = [px, py, vx, vy]^T
+
+    量测向量：
+        z = [px, py]^T
+
+    其中位置和速度都位于固定场地坐标系，而不是自车坐标系。
+    自车运动不会直接进入滤波器，/cloud_registered 已经将点云转换到场地系。
+
+    该类不是线程安全的：如果以后点云回调和定时器在不同线程运行，
+    调用方需要为同一个滤波器实例加锁。
  */
 
 #include <Eigen/Dense>
@@ -41,7 +40,7 @@ public:
      * 减速或改变方向；数值越小，输出越平滑，但目标机动时滞后越明显。
      * 当前参数只是通用初始值，后续应根据 ROBOCON 小车实测轨迹调整。
      */
-    explicit KalmanFilter(double process_acceleration_std = 1.0);
+    explicit KalmanFilter();
 
     /*
      * 用第一次观测初始化滤波器。
@@ -68,6 +67,7 @@ public:
                     double timestamp_s,
                     double position_variance,
                     double velocity_variance,
+                    double process_acceleration_std = 1.0,
                     double vx = 0.0,
                     double vy = 0.0);
 
@@ -122,10 +122,7 @@ public:
         S  = filter.predictedMeasurementCovariance(rx, ry);
         d2 = nu.transpose() * S.ldlt().solve(nu);
      */
-    Eigen::Matrix<double, 2, 2> predictedMeasurementCovariance( // 返回量测预测协方差 H*P*H^T + R，
-        double position_variance_x,
-        double position_variance_y) const;
-
+    Eigen::Matrix<double, 2, 2> predictedMeasurementCovariance( double position_variance_x, double position_variance_y) const; // 返回量测预测协方差 H*P*H^T + R，
 
     double processAccelerationStd() const;
 
@@ -139,7 +136,7 @@ public:
 
     double timestamp_s() const;
 
-    Eigen::Matrix<double, 2, 1> predictedMeasurement() const;
+    Eigen::Matrix<double, 2, 4> get_H() const ; 
 
     const Eigen::Matrix<double, 2, 1>& lastInnovation() const;
 

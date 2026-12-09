@@ -3,9 +3,10 @@
 #include <unordered_set>
 #include <array>
 #include <queue>
+#include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
-vehicleExtraction::vehicleExtraction(const CloudT::Ptr& prior_cloud_ptr,double voxel_size)  // explicit 防止隐式转换
-    : voxel_size_(voxel_size),prior_cloud_ptr_(prior_cloud_ptr) // 从引用 拷贝 到值成员
+vehicleExtraction::vehicleExtraction(const CloudT::Ptr& prior_cloud_ptr,double voxel_size,bool isRed)  // explicit 防止隐式转换
+    : voxel_size_(voxel_size),prior_cloud_ptr_(prior_cloud_ptr),isRed_(isRed) // 从引用 拷贝 到值成员
 {}
 
 void vehicleExtraction::initSet(){ // 初始化set 只用一次就行
@@ -63,6 +64,8 @@ std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { /
         c.z_min = std::min(c.z_min, static_cast<float>(point.z));
         c.z_max = std::max(c.z_max, static_cast<float>(point.z));
         c.z_sum += static_cast<float>(point.z);
+        c.x_sum += static_cast<float>(point.x);
+        c.y_sum += static_cast<float>(point.y);
     }
     // 下面是bfs搜索
     int cur_label_num=-1;
@@ -109,6 +112,7 @@ std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { /
         if(v.size()>=min_grid_nums_){ // 过滤掉小簇
             Cluster cluster;
             cluster.grid_count=v.size();
+            float sum_x=0.f,sum_y=0.f;
             for(int idx:v){
                 const auto& nb=cells[idx];
                 cluster.min_gx = std::min(cluster.min_gx, nb.x_index);
@@ -118,12 +122,53 @@ std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { /
                 cluster.z_min = std::min(cluster.z_min, nb.z_min);
                 cluster.z_max = std::max(cluster.z_max, nb.z_max);
                 cluster.point_indices.insert(cluster.point_indices.end(),nb.point_indices.begin(),nb.point_indices.end());
-
+                sum_x += nb.x_sum;
+                sum_y += nb.y_sum;
             }
+            cluster.mean_x = sum_x / cluster.point_indices.size();
+            cluster.mean_y = sum_y / cluster.point_indices.size();
             clusters.push_back(cluster);
         }
     }
     return clusters;
+}
+
+// 这里的判断逻辑很简单，只要在L1区域就认为是对方的BR，其他情况根据是否在自家地面区域来判断是自家TR还是对方TR。有一个情况没有覆盖到，就是一开始Br是在地面的，这样子无法得到br的正确id.（不过这种情况下，决策应该也不需要吧）
+void vehicleExtraction::setClusterId (std::vector<Cluster>& clusters) {
+    for (auto& cluster:clusters){
+        if (isRed_) { // 自家是红色区域
+            bool in_red_zone = this->groud_red.contains(cluster.mean_x, cluster.mean_y); // 判断是否在红方地面区域 这里其实也可以简化成判断y的正负的
+            bool in_L1_zone = this->total_L1.contains(cluster.mean_x, cluster.mean_y); // 判断是否在L1区域
+            if (in_L1_zone){
+                cluster.id=vehicle_ids::BR_OTHER; 
+            }
+            else if (in_red_zone && !in_L1_zone) {
+                cluster.id = vehicle_ids::TR_SELF;
+            } 
+            else if (!in_red_zone && !in_L1_zone) {
+                cluster.id = vehicle_ids::TR_OTHER;
+            } 
+            else {
+                cluster.id = -1; // 其他情况，未定义
+            }
+        }
+        else { // 自家区域是蓝色
+            bool in_blue_zone = this->ground_blue.contains(cluster.mean_x, cluster.mean_y); // 判断是否在蓝方地面区域
+            bool in_L1_zone = this->total_L1.contains(cluster.mean_x, cluster.mean_y); // 判断是否在L1区域
+            if (in_L1_zone){
+                cluster.id=vehicle_ids::BR_OTHER; 
+            }
+            else if (in_blue_zone && !in_L1_zone) {
+                cluster.id = vehicle_ids::TR_SELF;
+            } 
+            else if (!in_blue_zone && !in_L1_zone) {
+                cluster.id = vehicle_ids::TR_OTHER;
+            } 
+            else {
+                cluster.id = -1; // 其他情况，未定义
+            }
+        }
+    }
 }
 
 int64_t vehicleExtraction::getVoxelKey(const pcl::PointXYZI& point) const{
