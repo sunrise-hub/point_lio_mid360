@@ -16,6 +16,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   DEPENDENCIES std_msgs
 )
 
+# rosidl exports include/${PROJECT_NAME} as the package include root.
+install(FILES src/vehicle_ids.hpp DESTINATION include/${PROJECT_NAME}/${PROJECT_NAME}/src)
+
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)

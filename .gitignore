@@ -7,8 +7,10 @@
 /.codex/
 /.vscode/
 /制作先验地图
-
+/lio_naver
+/tr_dt35_pointlio
 
 # Local session notes and helper scripts.
-/session2.md
+/*.md
 /clean_activity.py
+/opponent_tracker/*.md

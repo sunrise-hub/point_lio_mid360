@@ -1,0 +1,25 @@
+#pragma once
+
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/header.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
+#include "vehicleExtraction.hpp"
+
+// 展示点云差分 roi 聚类后的结果
+
+// 显示先验地图和当前帧的中间结果，不参与提取或跟踪。
+class ExtractionDisplay {
+public:
+    explicit ExtractionDisplay(rclcpp::Node& node);
+    void publishPrior(const CloudT& prior);
+    bool showBackground() const;
+    void publish(const std_msgs::msg::Header& header, const CloudT& current, const CloudT& diff,
+                 const CloudT& background, const CloudT& roi, const std::vector<Cluster>& clusters);
+
+private:
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_pub_, current_pub_, background_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr diff_pub_, roi_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr clusters_pub_;
+    std::size_t previous_count_ = 0;
+};

@@ -9,27 +9,43 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_eigen REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(vehicle_tracking_interfaces REQUIRED)
 
-add_executable(opponent_tracker 
+add_executable(opponent_tracker
       src/main.cpp
-      src/priorMap.cpp    
+      src/priorMap.cpp
+      src/vehicleExtraction.cpp
+      src/extractionDisplay.cpp
 )
+target_compile_features(opponent_tracker PRIVATE cxx_std_17)
 
 ament_target_dependencies(
   opponent_tracker
   rclcpp
   sensor_msgs
+  std_msgs
   geometry_msgs
+  tf2
+  tf2_ros
+  tf2_eigen
   visualization_msgs
   pcl_conversions
   vehicle_tracking_interfaces
 )
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_extraction test/test_extraction.cpp src/vehicleExtraction.cpp)
+  target_include_directories(test_extraction PRIVATE src)
+  ament_target_dependencies(test_extraction pcl_conversions vehicle_tracking_interfaces)
+
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
   # comment the line when a copyright and license is added to all source files
@@ -45,5 +61,8 @@ install(
   TARGETS opponent_tracker
   DESTINATION lib/${PROJECT_NAME}
 )
+
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(FILES src/XYZI.pcd DESTINATION share/${PROJECT_NAME}/maps)
 
 ament_package()
