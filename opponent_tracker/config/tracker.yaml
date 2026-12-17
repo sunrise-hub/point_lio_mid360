@@ -3,6 +3,13 @@ vehicle_tracker_node:
   ros__parameters:
   
     publish_hz: 40.0
+
+    # 与 tr_dt35_pointlio/launch/tr_dt35_bringup.launch.py 的安装参数保持一致。
+    body_transform:
+      mount_rpy_deg: [0.0, 0.0, 90.0]  # 安装角，不含底盘轴系的 -90° 重映射
+      lidar_xyz: [0.196, 0.072, 0.047]  # 雷达点云原点在 base_link 下的位置 (m)
+      trim_xyz: [-0.011, -0.02329, 0.04412]  # 雷达点云原点在 IMU 下的位置 (m)
+      tf_wait_ms: 200  # 等待帧尾对应的 map -> base_link 动态 TF
   
     extraction:
       voxel_size: 0.02  # 三维背景差分体素边长，单位 m

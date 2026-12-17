@@ -1,8 +1,8 @@
 /*
 第一版方案：
-    1 先订阅/cloud_registered话题,获取当前帧的点云信息
+    1 先订阅/cloud_registered_body话题,获取当前帧的点云信息
 
-    2 使用 tr_dt35_pointlio 发布的 map -> camera_init 静态 TF,把当前帧点云转换到 map 系
+    2 由安装外参计算 body 到 base_link 的变换，结合 map -> base_link 动态 TF 转到 map 系
 
     3 背景差分、做ROI(刚刚了解到这个ROI是叫做region of interest)、聚类
       
@@ -37,18 +37,12 @@
 滴当前的包名字：opponent_tracker 
 可执行文件名字：opponent_tracker
 当前节点的名字：vehicle_tracker_node
-订阅的话题名字：/cloud_registered
+订阅的话题名字：/cloud_registered_body
 发布的话题名字：/tracked_vehicles
 */
 
 #include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
-#include <tf2/exceptions.hpp>
-#include <tf2_ros/buffer.hpp>
-#include <tf2_ros/transform_listener.hpp>
-#include <tf2_eigen/tf2_eigen.hpp>
-#include <pcl/common/transforms.h>
-#include <pcl_conversions/pcl_conversions.h>
+#include "bodyCloudTransform.hpp"
 #include <functional> // for std::bind, std::placeholders
 #include <memory>
 #include <stdexcept>
@@ -61,7 +55,7 @@
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
-        tf_buffer_(this->get_clock()), tf_listener_(tf_buffer_, this, false), display_(*this) {
+        display_(*this) {
         //声明参数并存到成员
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
         prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
@@ -81,12 +75,9 @@ public:
         RCLCPP_INFO(get_logger(), "车辆提取器已初始化，己方%s，差分体素 %.3f m，聚类栅格 %.3f m",
             isRed ? "红方" : "蓝方", config.voxel_size, config.grid_size);
 
-        // 创建订阅者
-        subscription_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/cloud_registered",          // 话题名
-            rclcpp::SensorDataQoS(),      // QoS（点云常用）
-            std::bind(&VehicleTrackingNode::cloudCallback, this, std::placeholders::_1)
-        );
+        // 转换类负责订阅、等待对应时刻的 TF，得到 map 系点云后再进入提取器。
+        body_transform_ = std::make_unique<BodyCloudTransform>(*this,
+            std::bind(&VehicleTrackingNode::processMapCloud, this, std::placeholders::_1, std::placeholders::_2));
         // 创建timer
         timer_ = this->create_wall_timer(
             std::chrono::duration<double>(1.0/publish_hz_),
@@ -100,14 +91,12 @@ public:
     }
 
 private:
-    tf2_ros::Buffer tf_buffer_;
-    tf2_ros::TransformListener tf_listener_;
     ExtractionDisplay display_;
-    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subscription_;
     rclcpp::Publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
     PriorMapStage prior_map_stage_;
     std::unique_ptr<vehicleExtraction> extractor_;
+    std::unique_ptr<BodyCloudTransform> body_transform_;
     std::string prior_map_path_;
     double publish_hz_ ;
 
@@ -154,25 +143,7 @@ private:
         return config;
     }
 
-    void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-        // Point-LIO 默认输出 camera_init 系点云。逐帧查询,以便重锚后使用新的静态 TF。
-        Eigen::Matrix4f map_from_cloud;
-        try {
-            const auto tf = tf_buffer_.lookupTransform(
-                "map", msg->header.frame_id, tf2_ros::fromMsg(msg->header.stamp));
-            map_from_cloud = tf2::transformToEigen(tf).matrix().cast<float>();
-        } catch (const tf2::TransformException& e) {
-            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                "无法将点云从 %s 转到 map,跳过当前帧:%s", msg->header.frame_id.c_str(), e.what());
-            return;
-        }
-
-        CloudT::Ptr cloud_ptr = std::make_shared<CloudT>();
-        pcl::fromROSMsg(*msg, *cloud_ptr); //fromROSMsg 会做完整拷贝 
-        // 将当前帧点云转到map系下
-        pcl::transformPointCloud(*cloud_ptr, *cloud_ptr, map_from_cloud);
-        cloud_ptr->header.frame_id = "map";
-
+    void processMapCloud(const std_msgs::msg::Header& map_header, const CloudT::Ptr& cloud_ptr) {
         // 差分结果保留传递区点云,后续可在车辆 ROI 过滤前单独识别块。
         CloudT background;
         const bool show_background = display_.showBackground();
@@ -180,8 +151,6 @@ private:
         const auto roi_cloud = extractor_->roiProcess(diff_cloud);
         auto clusters = extractor_->clustering(roi_cloud);
         extractor_->setClusterId(clusters);
-        auto map_header = msg->header;
-        map_header.frame_id = cloud_ptr->header.frame_id;
         display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi_cloud, clusters);
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
             "当前帧 %zu,差分保留 %zu,ROI %zu,候选簇 %zu",

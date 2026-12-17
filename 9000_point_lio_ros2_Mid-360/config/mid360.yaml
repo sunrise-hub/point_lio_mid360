@@ -51,7 +51,7 @@
         publish:
             path_en: true                 # false: close the path output
             scan_publish_en: true         # false: close all the point cloud output
-            scan_bodyframe_pub_en: false  # true: output the point cloud scans in IMU-body-frame
+            scan_bodyframe_pub_en: true  # /cloud_registered_body，供 opponent_tracker 使用
 
         pcd_save:
             pcd_save_en: false

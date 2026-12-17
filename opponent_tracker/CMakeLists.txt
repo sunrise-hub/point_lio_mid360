@@ -20,6 +20,7 @@ find_package(vehicle_tracking_interfaces REQUIRED)
 
 add_executable(opponent_tracker
       src/main.cpp
+      src/bodyCloudTransform.cpp
       src/priorMap.cpp
       src/vehicleExtraction.cpp
       src/extractionDisplay.cpp
