@@ -43,9 +43,9 @@ struct TrackerConfig {
     double velocity_variance = 2.0 * 2.0;   // 初始速度方差，单位 (m/s)^2
     double process_acceleration_std = 1.0 ; // 白噪声加速度标准差,与Q相关
 
-    double max_mahalanobis_distance = 9.4877; // 马氏距离平方的阈值 假设正常数据服从多元正态分布，其距离平方服从卡方分布，通常取95%置信区间作为阈值
+    double max_mahalanobis_distance = 5.991; // 马氏距离平方的阈值 假设正常数据服从多元正态分布，其距离平方服从卡方分布，通常取95%置信区间作为阈值
     
-    int max_missed_frame=1000;  // 先随便设一个值
+    std::size_t max_missed_frame=1000;  // 先随便设一个值
 
 };
 
@@ -57,7 +57,7 @@ public:
     void setInL1(bool value);
 
     // 尝试使用指定 ID 的候选簇初始化对应滤波器 第一次调用通常只记录 tentative，第二次连续有效观测才真正初始化。
-    bool initialize(const std::vector<Cluster>& cluster_vec,int id,double pointcloud_time_s);
+    bool initialize(const std::vector<const Cluster*>& cluster_vec,int id,double pointcloud_time_s);
 
     void update(const std::vector<Cluster>& clusters,double pointcloud_time_s);
 

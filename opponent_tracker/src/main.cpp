@@ -57,6 +57,8 @@ public:
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
         prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
         
+
+        
         // 初始化地图
         try{
             prior_map_stage_.loadPriorMap(prior_map_path_);

@@ -4,7 +4,9 @@
 #include <string>
 
 
-KalmanFilter::KalmanFilter() {}
+KalmanFilter::KalmanFilter() {
+    reset();
+}
 
 void KalmanFilter::initialize(double px,
                               double py,
@@ -19,6 +21,7 @@ void KalmanFilter::initialize(double px,
     validateFinite(timestamp_s, "timestamp_s");
     validatePositive(position_variance, "position_variance");
     validatePositive(velocity_variance, "velocity_variance");
+    validatePositive(process_acceleration_std, "process_acceleration_std");
     validateFinite(vx, "vx");
     validateFinite(vy, "vy");
 
