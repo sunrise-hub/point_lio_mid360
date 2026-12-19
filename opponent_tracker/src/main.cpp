@@ -37,7 +37,7 @@
 滴当前的包名字：opponent_tracker 
 可执行文件名字：opponent_tracker
 当前节点的名字：vehicle_tracker_node
-订阅的话题名字：/cloud_registered_body
+订阅的话题名字：/cloud_registered_body、/aft_mapped_to_init（运动补偿开启时）
 发布的话题名字：/tracked_vehicles
 */
 
@@ -75,7 +75,7 @@ public:
         RCLCPP_INFO(get_logger(), "车辆提取器已初始化，己方%s，差分体素 %.3f m，聚类栅格 %.3f m",
             isRed ? "红方" : "蓝方", config.voxel_size, config.grid_size);
 
-        // 转换类负责订阅、等待对应时刻的 TF，得到 map 系点云后再进入提取器。
+        // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         body_transform_ = std::make_unique<BodyCloudTransform>(*this,
             std::bind(&VehicleTrackingNode::processMapCloud, this, std::placeholders::_1, std::placeholders::_2));
         // 创建timer

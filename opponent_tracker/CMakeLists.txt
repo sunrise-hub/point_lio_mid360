@@ -8,6 +8,7 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -21,6 +22,7 @@ find_package(vehicle_tracking_interfaces REQUIRED)
 add_executable(opponent_tracker
       src/main.cpp
       src/bodyCloudTransform.cpp
+      src/motionUndistorter.cpp
       src/priorMap.cpp
       src/vehicleExtraction.cpp
       src/extractionDisplay.cpp
@@ -30,6 +32,7 @@ target_compile_features(opponent_tracker PRIVATE cxx_std_17)
 ament_target_dependencies(
   opponent_tracker
   rclcpp
+  nav_msgs
   sensor_msgs
   std_msgs
   geometry_msgs
@@ -46,6 +49,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_extraction test/test_extraction.cpp src/vehicleExtraction.cpp)
   target_include_directories(test_extraction PRIVATE src)
   ament_target_dependencies(test_extraction pcl_conversions vehicle_tracking_interfaces)
+  ament_add_gtest(test_motion_undistorter test/test_motion_undistorter.cpp src/motionUndistorter.cpp)
+  target_include_directories(test_motion_undistorter PRIVATE src)
+  ament_target_dependencies(test_motion_undistorter pcl_conversions)
 
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights

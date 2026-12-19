@@ -34,6 +34,7 @@ struct ExtractionConfig {
     Rect ground_red, ground_blue, total_l1;
 };
 
+// 一个栅格
 struct GridCell {
     int x_index = -1;
     int y_index = -1;

@@ -699,6 +699,8 @@ void publish_frame_body(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::
     for (int i = 0; i < size; i++) {
         pointBodyLidarToIMU(&feats_undistort->points[i], \
                             &laserCloudIMUBody->points[i]);
+        // 仅在发布副本中保留相对帧头的时间 (ms)，供下游逐点运动补偿。
+        laserCloudIMUBody->points[i].curvature = feats_undistort->points[i].curvature;
     }
 
     sensor_msgs::msg::PointCloud2 laserCloudmsg;
