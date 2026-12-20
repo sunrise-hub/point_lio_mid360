@@ -1,0 +1,156 @@
+#include <gtest/gtest.h>
+#include "vehicleTracker.hpp"
+#include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
+
+namespace {
+Cluster observation(float x, int id = vehicle_ids::TR_SELF, float variance = 0.01f) {
+    Cluster c;
+    c.id = id;
+    c.mean_x = x;
+    c.mean_y = -4;
+    c.variance_x = c.variance_y = variance;
+    return c;
+}
+
+void startTrack(VehicleTracker& tracker) {
+    tracker.update({observation(0)}, 1.0);
+    tracker.update({observation(0)}, 1.1);
+}
+
+TEST(VehicleTracker, AllIdsCanInitializeWithoutL1AndMissingFrameIsAllowed) {
+    VehicleTracker tracker;
+    const std::vector<Cluster> frame{observation(0), observation(1, 1), observation(2, 2),
+                                     observation(3, -1), observation(4, 3)};
+    EXPECT_TRUE(tracker.snapshot(0).empty());
+    tracker.update(frame, 1.0);
+    EXPECT_TRUE(tracker.snapshot(1.0).empty());
+    tracker.update({}, 1.1);
+    tracker.update(frame, 1.3);
+    const auto targets = tracker.snapshot(1.3);
+    ASSERT_EQ(targets.size(), 3u);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(targets[i].id, i);
+        EXPECT_EQ(targets[i].x, i);
+        EXPECT_EQ(targets[i].age_since_update, 0);
+    }
+}
+
+TEST(VehicleTracker, ConfirmationMustMatchSpaceAndTime) {
+    VehicleTracker tracker;
+    tracker.update({observation(0)}, 1);
+    tracker.update({}, 1.4);
+    tracker.update({observation(0)}, 1.6);
+    EXPECT_TRUE(tracker.snapshot(1.6).empty());
+    tracker.update({observation(1)}, 1.7);
+    EXPECT_TRUE(tracker.snapshot(1.7).empty());
+    tracker.update({observation(1.2), observation(1.1)}, 1.8);
+    const auto result = tracker.snapshot(1.8);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_NEAR(result[0].x, 1.1, 1e-6);
+}
+
+TEST(VehicleTracker, DoesNotFuseInitializationFrameTwiceAndRejectsOutliers) {
+    VehicleTracker tracker;
+    startTrack(tracker);
+    // 初始位置方差未被重复融合压小时，这次观测的 d² 约为 4.96，能通过 5.991 门限。
+    tracker.update({observation(0.6)}, 1.2);
+    auto targets = tracker.snapshot(1.2);
+    ASSERT_EQ(targets.size(), 1u);
+    EXPECT_GT(targets[0].x, 0.5);
+    EXPECT_EQ(targets[0].age_since_update, 0.0);
+    const auto prediction = tracker.snapshot(1.3);
+    tracker.update({observation(5), observation(5, 0, 9999.f)}, 1.3);
+    targets = tracker.snapshot(1.3);
+    ASSERT_EQ(targets.size(), 1u);
+    EXPECT_DOUBLE_EQ(prediction.at(0).x, targets[0].x);
+    EXPECT_NEAR(targets[0].age_since_update, 0.1, 1e-8);
+}
+
+TEST(VehicleTracker, EmptyAndRejectedFramesProduceSamePredictionAndGate) {
+    VehicleTracker empty, rejected;
+    for (int i = 0; i < 15; ++i) {
+        empty.update({observation(0)}, 1 + 0.1 * i);
+        rejected.update({observation(0)}, 1 + 0.1 * i);
+    }
+    for (int i = 15; i < 20; ++i) {
+        empty.update({}, 1 + 0.1 * i);
+        rejected.update({observation(5)}, 1 + 0.1 * i);
+    }
+    for (float x : {0.55f, 0.2f}) {
+        auto a = empty;
+        auto b = rejected;
+        a.update({observation(x)}, 3);
+        b.update({observation(x)}, 3);
+        const auto lhs = a.snapshot(3).at(0);
+        const auto rhs = b.snapshot(3).at(0);
+        EXPECT_DOUBLE_EQ(lhs.x, rhs.x);
+        EXPECT_DOUBLE_EQ(lhs.age_since_update, rhs.age_since_update);
+        EXPECT_EQ(lhs.age_since_update == 0, x == 0.2f);
+    }
+}
+
+TEST(VehicleTracker, FlatFaceUsesNoiseFloorForBothAssociationAndUpdate) {
+    VehicleTracker tracker, reference;
+    startTrack(tracker);
+    startTrack(reference);
+    Cluster face = observation(0.15f);
+    face.variance_y = 0;
+    face.mean_y += 0.05f;
+    tracker.update({face}, 1.2);
+    face.variance_y = TrackerConfig{}.min_measurement_variance;
+    reference.update({face}, 1.2);
+    const auto target = tracker.snapshot(1.2).at(0);
+    EXPECT_EQ(target.age_since_update, 0);
+    EXPECT_DOUBLE_EQ(target.y, reference.snapshot(1.2).at(0).y);
+    EXPECT_LT(target.y, face.mean_y);
+}
+
+TEST(VehicleTracker, OutOfOrderOrDuplicateDoesNotFuseOrCountMisses) {
+    TrackerConfig config;
+    config.max_missed_frame = 2;
+    VehicleTracker tracker(config);
+    startTrack(tracker);
+    tracker.update({observation(0.12)}, 1.2);
+    const double x = tracker.snapshot(1.2).at(0).x;
+    tracker.update({observation(0.12)}, 1.2);
+    tracker.update({}, 1.1);
+    tracker.update({}, 0.8);
+    tracker.update({}, NAN);
+    EXPECT_DOUBLE_EQ(x, tracker.snapshot(1.2).at(0).x);
+    tracker.reset();
+    EXPECT_TRUE(tracker.snapshot(1.2).empty());
+    startTrack(tracker);
+    EXPECT_EQ(tracker.snapshot(1.1).size(), 1u);
+}
+
+TEST(VehicleTracker, MissingLimitAndInputSilenceRequireNewConfirmation) {
+    TrackerConfig config;
+    config.max_missed_frame = 2;
+    VehicleTracker tracker(config);
+    startTrack(tracker);
+    tracker.update({}, 1.15);
+    EXPECT_EQ(tracker.snapshot(1.15).size(), 1u);
+    tracker.update({}, 1.2);
+    EXPECT_TRUE(tracker.snapshot(1.2).empty());
+    tracker.update({observation(1)}, 1.3);
+    EXPECT_TRUE(tracker.snapshot(1.3).empty());
+    tracker.update({observation(1)}, 1.4);
+    EXPECT_EQ(tracker.snapshot(1.4).size(), 1u);
+    EXPECT_TRUE(tracker.snapshot(2).empty());
+    tracker.update({observation(1)}, 2.1);
+    EXPECT_TRUE(tracker.snapshot(2.1).empty());
+    tracker.update({observation(1)}, 2.2);
+    EXPECT_EQ(tracker.snapshot(2.2).size(), 1u);
+}
+
+TEST(VehicleTracker, InvalidMeasurementsAndParameters) {
+    VehicleTracker tracker;
+    for (double t : {1., 1.1, 1.2}) {
+        tracker.update({observation(NAN), observation(1, 0, -1), observation(1, 0, INFINITY)}, t);
+    }
+    EXPECT_TRUE(tracker.snapshot(1.2).empty());
+    TrackerConfig config;
+    config.min_measurement_variance = 1.0;
+    EXPECT_THROW(VehicleTracker{config}, std::invalid_argument);
+}
+}  // namespace

@@ -28,7 +28,7 @@
     
     5 车辆跟踪（卡尔曼滤波等）
 
-    思路：订阅回调组里面负责上面的1-4和5的update,预测（kalman的predict）和 发布话题 统一交给timer,现在暂定25Hz吧
+    点云回调负责提取和跟踪更新，定时器只读取预测快照并发布，频率由 publish_hz 配置。
     可能会有的问题：现在是单线程串行处理,如果订阅回调耗时超过timer发布间隔,timer就会积压,可能会导致一下发布间隔不定和一下发布多条的问题。
                 先看看现在处理耗时,再决定要不要加上多线程（这时候,卡尔曼滤波部分要加锁）
 */
@@ -45,17 +45,19 @@
 #include "bodyCloudTransform.hpp"
 #include <functional> // for std::bind, std::placeholders
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 #include "vehicle_tracking_interfaces/msg/tracked_vehicle.hpp"
 #include "priorMap.hpp"
 #include "vehicleExtraction.hpp"
+#include "vehicleTracker.hpp"
 #include "extractionDisplay.hpp"
 
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
-        display_(*this) {
+        display_(*this), tracker_(readTrackerConfig()) {
         //声明参数并存到成员
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
         prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
@@ -92,6 +94,8 @@ public:
 
 private:
     ExtractionDisplay display_;
+    VehicleTracker tracker_;
+    std::optional<rclcpp::Time> last_node_time_;
     rclcpp::Publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
     PriorMapStage prior_map_stage_;
@@ -99,6 +103,39 @@ private:
     std::unique_ptr<BodyCloudTransform> body_transform_;
     std::string prior_map_path_;
     double publish_hz_ ;
+
+    // 从 YAML 读取跟踪参数；丢帧数先按有符号整数校验，避免负值转为巨大的 size_t。
+    TrackerConfig readTrackerConfig() {
+        TrackerConfig config;
+        config.tentative_gate_m = declare_parameter<double>("tracker.tentative_gate_m", config.tentative_gate_m);
+        config.tentative_timeout_s = declare_parameter<double>("tracker.tentative_timeout_s", config.tentative_timeout_s);
+        config.position_variance = declare_parameter<double>("tracker.position_variance", config.position_variance);
+        config.velocity_variance = declare_parameter<double>("tracker.velocity_variance", config.velocity_variance);
+        config.process_acceleration_std = declare_parameter<double>(
+            "tracker.process_acceleration_std", config.process_acceleration_std);
+        config.min_measurement_variance = declare_parameter<double>(
+            "tracker.min_measurement_variance", config.min_measurement_variance);
+        config.max_measurement_variance = declare_parameter<double>(
+            "tracker.max_measurement_variance", config.max_measurement_variance);
+        config.max_mahalanobis_distance = declare_parameter<double>(
+            "tracker.max_mahalanobis_distance", config.max_mahalanobis_distance);
+        const int missed = declare_parameter<int>("tracker.max_missed_frame", config.max_missed_frame);
+        if (missed <= 0) throw std::invalid_argument("tracker.max_missed_frame 必须为正整数");
+        config.max_missed_frame = missed;
+        config.cloud_hz = declare_parameter<double>("tracker.cloud_hz", config.cloud_hz);
+        return config;
+    }
+
+    // 只有 ROS 时钟本身倒退（如回放重启）才清空轨迹，单条乱序点云由 Tracker 忽略。
+    rclcpp::Time trackingNow() {
+        const auto stamp = now();
+        if (last_node_time_ && stamp < *last_node_time_) {
+            tracker_.reset();
+            RCLCPP_WARN(get_logger(), "ROS 时钟回退，重新等待两次观测确认");
+        }
+        last_node_time_ = stamp;
+        return stamp;
+    }
 
     // 读取矩形块
     Rect readRect(const std::string& name) {
@@ -151,15 +188,30 @@ private:
         const auto roi_cloud = extractor_->roiProcess(diff_cloud);
         auto clusters = extractor_->clustering(roi_cloud);
         extractor_->setClusterId(clusters);
+        // 更新使用帧尾采样时间而非回调到达时间；空帧也要驱动所有已初始化目标预测。
+        trackingNow();
+        tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds());
         display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi_cloud, clusters);
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
             "当前帧 %zu,差分保留 %zu,ROI %zu,候选簇 %zu",
             cloud_ptr->size(), diff_cloud->size(), roi_cloud->size(), clusters.size());
     }
-    void timerCallback(){
-        /*
-        predict和发布
-        */
+    void timerCallback() {
+        const auto stamp = trackingNow();
+        vehicle_tracking_interfaces::msg::TrackedVehicles msg;
+        msg.header.stamp = stamp;
+        msg.header.frame_id = "map";
+        for (const auto& target : tracker_.snapshot(stamp.seconds())) {
+            auto& vehicle = msg.vehicles.emplace_back();
+            vehicle.header = msg.header;
+            vehicle.id = target.id;
+            vehicle.x = target.x;
+            vehicle.y = target.y;
+            vehicle.age_since_update = target.age_since_update;
+        }
+        // 无有效目标时也发布空数组，避免下游继续使用上一次的位置。
+        publisher_->publish(msg);
+        display_.publishTracks(msg);
     }
 };
 

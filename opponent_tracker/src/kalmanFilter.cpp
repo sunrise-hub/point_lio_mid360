@@ -4,7 +4,10 @@
 #include <string>
 
 
-KalmanFilter::KalmanFilter() {
+KalmanFilter::KalmanFilter() : process_acceleration_std_(1.0) {
+    H_.setZero();
+    H_(0, 0) = 1.0;
+    H_(1, 1) = 1.0;
     reset();
 }
 
@@ -36,10 +39,6 @@ void KalmanFilter::initialize(double px,
     P_(1, 1) = position_variance;
     P_(2, 2) = velocity_variance;
     P_(3, 3) = velocity_variance;
-
-    H_.setZero();
-    H_(0, 0) = 1.0;
-    H_(1, 1) = 1.0;
 
     F_.setIdentity();
     Q_.setZero();
@@ -261,7 +260,7 @@ void KalmanFilter::buildTransitionAndProcessNoise(
 }
 
 void KalmanFilter::symmetrize(Eigen::Matrix<double, 4, 4>& matrix) {
-    matrix = 0.5 * (matrix + matrix.transpose());
+    matrix = (0.5 * (matrix + matrix.transpose())).eval();
 }
 
 void KalmanFilter::validateFinite(double value, const char* name) {

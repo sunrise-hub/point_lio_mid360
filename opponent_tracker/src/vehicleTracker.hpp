@@ -5,25 +5,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
-// 初始化阶段只保存目标位置，不复制 Cluster 中的 point_indices。
+// 暂存首次观测的位置，不复制簇内的点索引。
 struct InitialCandidate {
     double x;
     double y;
 };
 
-struct Tracker{
-    Tracker() : id(-1), kf(), initialized(false) {}
-
-    int id; // 该跟踪器的id
-    KalmanFilter kf; // 该跟踪器的卡尔曼滤波
-    bool initialized; // 是否已经初始化
-    std::size_t missed_frames = 0; // 该跟踪器连续丢失的帧数
-    double last_update_s = 0.0;    // 该跟踪器最后一次更新的时间戳
-    
-    std::vector<InitialCandidate> tentative_candidates; // 第一次看到候选时先不直接初始化，而把候选集合暂存下来 下一帧仍然看到同一目标后，才正式初始化卡尔曼滤波器。
-    double tentative_time_s = 0.0; 
+// 每个固定 ID 独立维护一条轨迹，是否已初始化以 kf.isInitialized() 为准。
+struct Tracker {
+    KalmanFilter kf{};
+    std::size_t missed_frames = 0;
+    double last_update_s = 0.0;  // 最近一次有效观测的时间，纯预测不刷新它
+    std::vector<InitialCandidate> tentative_candidates;
+    double tentative_time_s = 0.0;
 };
 
 struct TrackedTarget {
@@ -33,40 +30,50 @@ struct TrackedTarget {
     double age_since_update;
 };
 
-// 参数集中放在这里
 struct TrackerConfig {
-
-    double tentative_gate_m = 0.50;         // 连续两帧候选允许的最大距离，单位 m
-    double tentative_timeout_s = 0.50;      // 第一次候选的暂存最长时间，单位 s
-
-    double position_variance = 0.15 * 0.15; // 初始位置方差，单位 m^2
-    double velocity_variance = 2.0 * 2.0;   // 初始速度方差，单位 (m/s)^2
-    double process_acceleration_std = 1.0 ; // 白噪声加速度标准差,与Q相关
-
-    double max_mahalanobis_distance = 5.991; // 马氏距离平方的阈值 假设正常数据服从多元正态分布，其距离平方服从卡方分布，通常取95%置信区间作为阈值
-    
-    std::size_t max_missed_frame=1000;  // 先随便设一个值
-
+    double tentative_gate_m = 0.50;         // 两次观测允许的最大位移 (m)
+    double tentative_timeout_s = 0.50;      // 两次观测的最大时间间隔，允许中间漏检 (s)
+    double position_variance = 0.15 * 0.15; // 初始位置方差 (m²)
+    double velocity_variance = 2.0 * 2.0;   // 初始速度方差 ((m/s)²)
+    double process_acceleration_std = 1.0;  // 过程噪声加速度标准差 (m/s²)
+    double min_measurement_variance = 0.0025; // 量测方差下限 (m²)
+    double max_measurement_variance = 0.04;   // 量测方差上限 (m²)
+    double max_mahalanobis_distance = 5.991;  // 马氏距离平方门限，并非米
+    std::size_t max_missed_frame = 30;        // 连续漏检达到该帧数时重置
+    double cloud_hz = 10.0;                  // 点云标称帧率，用于断流时换算超时时间
 };
 
-class VehicleTracker{
+// 输入 map 系候选簇，按固定 ID 独立完成两次观测确认、预测、关联和滤波。
+// update 只由点云驱动；定时器使用 snapshot 读取指定时刻的预测位置，不改动滤波器。
+class VehicleTracker {
 public:
+    // 校验跟踪参数，创建三条待初始化的轨迹。
     explicit VehicleTracker(TrackerConfig config = {});
 
-    // 设置 BR 是否已经进入 L1。对方目标只有进入 L1 后才允许初始化。
-    void setInL1(bool value);
+    // 输入一帧候选（可以为空）及帧尾时间，更新轨迹；忽略重复或乱序帧。
+    void update(const std::vector<Cluster>& clusters, double pointcloud_time_s);
 
-    // 尝试使用指定 ID 的候选簇初始化对应滤波器 第一次调用通常只记录 tentative，第二次连续有效观测才真正初始化。
-    bool initialize(const std::vector<const Cluster*>& cluster_vec,int id,double pointcloud_time_s);
+    // 返回查询时刻仍有效的目标及距上次观测的时间，未初始化或过期的目标不输出。
+    std::vector<TrackedTarget> snapshot(double time_s) const;
 
-    void update(const std::vector<Cluster>& clusters,double pointcloud_time_s);
-
-    std::vector<TrackedTarget> snapshot(double pointcloud_time_s) const;
+    // ROS 时钟回退时丢弃旧时间线的轨迹，允许重新从较早的点云开始跟踪。
+    void reset();
 
 private:
-    // 从当前帧候选和上一帧 tentative 候选中，找到时间、空间最一致的配对。
-    const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& tentative_candidates,const std::vector<InitialCandidate>& current_candidates) const;
+    // 输入同一 ID 的候选和帧尾时间，暂存第一次观测或用匹配的第二次观测初始化。
+    void initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s);
+
+    // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
+    const InitialCandidate* selectConsistentCandidate(
+        const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
+
+    // 用已预测的滤波器筛选本帧同 ID 候选，仅用最优候选更新一次，成功返回 true。
+    bool associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates) const;
+
+    // 判断轨迹在给定时刻是否超出允许的无观测时间，包括点云完全中断的情况。
+    bool expired(const Tracker& track, double time_s) const;
+
     std::array<Tracker, 3> tracks_{};
-    bool in_L1 = false; // 是否已经在L1,判断是否要初始化对方的两台机器
+    std::optional<double> last_frame_s_;
     TrackerConfig config_;
 };

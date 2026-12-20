@@ -4,10 +4,22 @@ vehicle_tracker_node:
   
     publish_hz: 40.0
 
+    tracker:
+      tentative_gate_m: 0.50  # 初始化两次观测的最大位移 (m)
+      tentative_timeout_s: 0.50  # 两次观测允许的时间间隔 (s)，中间允许漏检
+      position_variance: 0.0225  # 初始位置方差 (m²)
+      velocity_variance: 4.0  # 初始速度方差 ((m/s)²)
+      process_acceleration_std: 1.0  # 过程噪声加速度标准差 (m/s²)
+      min_measurement_variance: 0.0025  # 量测方差下限 (m²)，试验值，对应标准差 5 cm
+      max_measurement_variance: 0.04  # 量测方差上限 (m²)，试验值，对应标准差 20 cm
+      max_mahalanobis_distance: 5.991  # 马氏距离的平方门限，不是米
+      max_missed_frame: 30  # 连续漏检上限，达到后重新等待两次观测确认
+      cloud_hz: 10.0  # 标称点云频率，断流时最长外推 max_missed_frame / cloud_hz 秒
+
     # 与 tr_dt35_pointlio/launch/tr_dt35_bringup.launch.py 的安装参数保持一致。
     body_transform:
-      mount_rpy_deg: [0.0, 0.0, 90.0]  # 安装角，不含底盘轴系的 -90° 重映射
-      lidar_xyz: [0.196, 0.072, 0.047]  # 雷达点云原点在 base_link 下的位置 (m)
+      mount_rpy_deg: [0.0, 0.0, 91.3]  # 安装角，不含底盘轴系的 -90° 重映射
+      lidar_xyz: [0.194577, 0.077044, 0.047]  # 雷达点云原点在 base_link 下的位置 (m)
       trim_xyz: [-0.011, -0.02329, 0.04412]  # 雷达点云原点在 IMU 下的位置 (m)
       tf_wait_ms: 200  # 帧尾里程计和 map -> base_link TF 共用的等待上限 (ms)
 

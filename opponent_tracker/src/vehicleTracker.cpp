@@ -1,47 +1,43 @@
 #include "vehicleTracker.hpp"
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
-#include <Eigen/Core>
 
+// tracks_ 的下标就是接口约定的 ID，红蓝方映射只在提取器里处理。
+static_assert(vehicle_ids::TR_SELF == 0 && vehicle_ids::TR_OTHER == 1 && vehicle_ids::BR_OTHER == 2);
 
 VehicleTracker::VehicleTracker(TrackerConfig config) : config_(config) {
-    if (!std::isfinite(config_.position_variance) ||
-        config_.position_variance <= 0.0 ||
-        !std::isfinite(config_.velocity_variance) ||
-        config_.velocity_variance <= 0.0 ||
-        !std::isfinite(config_.tentative_gate_m) ||
-        config_.tentative_gate_m <= 0.0 ||
-        !std::isfinite(config_.tentative_timeout_s) ||
-        config_.tentative_timeout_s <= 0.0 ||
-        !std::isfinite(config_.process_acceleration_std) ||
-        config_.process_acceleration_std <= 0.0 ||
-        !std::isfinite(config_.max_mahalanobis_distance) ||
-        config_.max_mahalanobis_distance <= 0.0 ||
-        config_.max_missed_frame == 0) {
-        throw std::invalid_argument("tracker initialization config is invalid");
+    for (double value : {config.position_variance, config.velocity_variance, config.tentative_gate_m,
+                         config.tentative_timeout_s, config.process_acceleration_std,
+                         config.min_measurement_variance, config.max_measurement_variance,
+                         config.max_mahalanobis_distance, config.cloud_hz}) {
+        if (!std::isfinite(value) || value <= 0) {
+            throw std::invalid_argument("跟踪参数必须为有限正数");
+        }
     }
-    
-    for (std::size_t i = 0; i < tracks_.size(); ++i) {
-        tracks_[i].id = static_cast<int>(i);
+    if (config.max_missed_frame == 0 || config.min_measurement_variance > config.max_measurement_variance) {
+        throw std::invalid_argument("检查 tracker 的丢帧上限和量测方差上下限");
     }
 }
 
-void VehicleTracker::setInL1(bool value) {
-    in_L1 = value;
+void VehicleTracker::reset() {
+    tracks_ = {};
+    last_frame_s_.reset();
 }
 
-const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vector<InitialCandidate>& tentative_candidates,const std::vector<InitialCandidate>& current_candidates) const {
+const InitialCandidate* VehicleTracker::selectConsistentCandidate(
+    const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const {
     const InitialCandidate* best = nullptr;
     double best_distance_squared = config_.tentative_gate_m * config_.tentative_gate_m;
-    for (const auto& previous : tentative_candidates) {
-        for (const auto& current : current_candidates) {
-            const double dx = current.x - previous.x;
-            const double dy = current.y - previous.y;
+    for (const auto& a : previous) {
+        for (const auto& b : current) {
+            const double dx = b.x - a.x;
+            const double dy = b.y - a.y;
             const double distance_squared = dx * dx + dy * dy;
             if (distance_squared <= best_distance_squared) {
-                best = &current;
+                best = &b;
                 best_distance_squared = distance_squared;
             }
         }
@@ -49,198 +45,109 @@ const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vec
     return best;
 }
 
+void VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*>& candidates,
+                                double time_s) {
+    // 空帧不抹掉上次观测，但也不能延长它的有效期。
+    if (candidates.empty()) return;
+    std::vector<InitialCandidate> current;
+    current.reserve(candidates.size());
+    for (const auto* c : candidates) current.push_back({c->mean_x, c->mean_y});
 
-bool VehicleTracker::initialize(const std::vector<const Cluster*>& cluster_vec,int id,double pointcloud_time_s) {
-    if (cluster_vec.empty()) {
-        return false;
+    const InitialCandidate* match = nullptr;
+    if (!track.tentative_candidates.empty() && time_s - track.tentative_time_s <= config_.tentative_timeout_s) {
+        match = selectConsistentCandidate(track.tentative_candidates, current);
     }
-    if (id < 0 || id >= static_cast<int>(tracks_.size()) || !std::isfinite(pointcloud_time_s)) {
-        return false;
-    }
-    // BR 进入 L1 之前，对方目标即使偶有误检测也不允许进入初始化流程。
-    if (id != vehicle_ids::TR_SELF && !in_L1) {
-        return false;
-    }
-    Tracker& track = tracks_[id];
-    if (track.initialized) {
-        return false;
-    }
-    std::vector<InitialCandidate> current_candidates;
-    current_candidates.reserve(cluster_vec.size());
-    for (const Cluster* cluster : cluster_vec) {
-        current_candidates.push_back({static_cast<double>(cluster->mean_x),static_cast<double>(cluster->mean_y)});
-    }
-    if (track.tentative_candidates.empty()) {
-        track.tentative_candidates = current_candidates;
-        track.tentative_time_s = pointcloud_time_s;
-        return false;
-    }
-    const double dt = pointcloud_time_s - track.tentative_time_s;
-    if (dt <= 0.0) {
-        return false;
-    }
-    // 间隔过长说明不能把两次观测视为同一目标，从当前帧重新开始确认。
-    if (dt > config_.tentative_timeout_s) {
-        track.tentative_candidates = current_candidates;
-        track.tentative_time_s = pointcloud_time_s;
-        return false;
-    }
-    // 当前帧和上一帧可能各有多块碎片，只在门限内寻找空间上最连续的一对。
-    const InitialCandidate* candidate = selectConsistentCandidate(track.tentative_candidates, current_candidates);
-    if (candidate == nullptr) {
-        track.tentative_candidates = current_candidates;
-        track.tentative_time_s = pointcloud_time_s;
-        return false;
-    }
-    // 初始化滤波器
-    track.kf.initialize(candidate->x,
-                        candidate->y,
-                        pointcloud_time_s,
-                        config_.position_variance,
-                        config_.velocity_variance,
-                        config_.process_acceleration_std);
-    track.initialized = true;
-    track.last_update_s = pointcloud_time_s;
-    track.missed_frames = 0;
-    track.tentative_candidates.clear();
-    return true;
-}
-
-
-
-// ==========================================================================
-
-void VehicleTracker::update(const std::vector<Cluster>& clusters,double pointcloud_time_s) {
-    if (!std::isfinite(pointcloud_time_s)) {
+    if (!match) {
+        track.tentative_candidates = std::move(current);
+        track.tentative_time_s = time_s;
         return;
     }
+    track.kf.initialize(match->x, match->y, time_s, config_.position_variance,
+                        config_.velocity_variance, config_.process_acceleration_std);
+    track.last_update_s = time_s;
+    track.tentative_candidates.clear();
+}
 
-    // 将clusters分好类
-    std::vector<const Cluster*> self_tr;
-    std::vector<const Cluster*> other_tr;
-    std::vector<const Cluster*> other_br;
-    for (const auto& cluster : clusters) {
-        if (cluster.id == -1) {
-            continue;
-        }
-        if (cluster.id == vehicle_ids::TR_SELF) {
-            self_tr.emplace_back(&cluster);
-        } else if (cluster.id == vehicle_ids::TR_OTHER) {
-            other_tr.emplace_back(&cluster);
-        } else if (cluster.id == vehicle_ids::BR_OTHER) {
-            other_br.emplace_back(&cluster);
+bool VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates) const {
+    struct Candidate {
+        const Cluster* cluster;
+        double rx, ry, d2;
+    };
+    std::vector<Candidate> filtered_clusters;
+    filtered_clusters.reserve(candidates.size());
+    for (const auto* c : candidates) {
+        // 簇内点并非独立的车辆中心观测，不直接除以点数。单面点云某轴方差可以为零；
+        // 下限避免过度相信该轴，上限避免很分散的噪声簇凭借过大的 R 轻易通过门控。
+        const double rx = std::clamp<double>(c->variance_x, config_.min_measurement_variance,
+                                             config_.max_measurement_variance);
+        const double ry = std::clamp<double>(c->variance_y, config_.min_measurement_variance,
+                                             config_.max_measurement_variance);
+        // 马氏距离：用预测误差和量测误差共同衡量偏差。S 越小，同样的位移越可疑。
+        const Eigen::Vector2d residual = Eigen::Vector2d(c->mean_x, c->mean_y) - kf.position();
+        const Eigen::Matrix2d S = kf.predictedMeasurementCovariance(rx, ry);
+        const Eigen::LDLT<Eigen::Matrix2d> solver(S);
+        if (solver.info() != Eigen::Success || !solver.isPositive()) continue;
+        const double d2 = residual.dot(solver.solve(residual));
+        if (std::isfinite(d2) && d2 >= 0 && d2 <= config_.max_mahalanobis_distance) {
+            filtered_clusters.push_back({c, rx, ry, d2});
         }
     }
+    if (filtered_clusters.empty()) return false;
+    // 只保存指向本帧簇的指针，不复制点索引。更新与门控必须使用相同的 R。
+    const auto best = std::min_element(filtered_clusters.begin(), filtered_clusters.end(),
+        [](const Candidate& a, const Candidate& b) { return a.d2 < b.d2; });
+    return kf.update(best->cluster->mean_x, best->cluster->mean_y, kf.timestamp_s(), best->rx, best->ry);
+}
 
-    // 尝试初始化。已经初始化的轨迹留给后续的数据关联和 update 部分处理。
-    for (auto& track : tracks_) {
-        if(track.missed_frames>=config_.max_missed_frame){ // 如果丢失帧过多，重零开始，再尝试初始化（这个点有待斟酌 是否要reset kf）
-            track.initialized=false;
-            track.kf.reset();
-            track.missed_frames=0;
-            track.last_update_s=0.0;
-            track.tentative_candidates.clear();
-            track.tentative_time_s=0.0;
-        }
-        if (track.initialized) {
-            continue;
-        }
-        if (track.id == vehicle_ids::TR_SELF) {
-            initialize(self_tr, track.id, pointcloud_time_s);
-        } else if (track.id == vehicle_ids::TR_OTHER) {
-            initialize(other_tr, track.id, pointcloud_time_s);
-        } else if (track.id == vehicle_ids::BR_OTHER) {
-            initialize(other_br, track.id, pointcloud_time_s);
-        }
+bool VehicleTracker::expired(const Tracker& track, double time_s) const {
+    // 没有点云时 missed_frames 不再增长；用同一个丢帧预算限制最长外推时间。
+    return time_s - track.last_update_s >= config_.max_missed_frame / config_.cloud_hz;
+}
+
+void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s) {
+    // 一帧只处理一次：旧消息既不重复融合，也不增加漏检计数。
+    if (!std::isfinite(time_s) || (last_frame_s_ && time_s <= *last_frame_s_)) return;
+    last_frame_s_ = time_s;
+    std::array<std::vector<const Cluster*>, 3> by_id;
+    for (const auto& c : clusters) {
+        if (c.id < 0 || static_cast<std::size_t>(c.id) >= tracks_.size()) continue;
+        if (!std::isfinite(c.mean_x) || !std::isfinite(c.mean_y) ||
+            !std::isfinite(c.variance_x) || c.variance_x < 0 ||
+            !std::isfinite(c.variance_y) || c.variance_y < 0) continue;
+        by_id[c.id].push_back(&c);
     }
 
-    // 筛选簇 后 更新
-    for (auto& track : tracks_){
-        std::vector<const Cluster*>* cur_cluster_vec = nullptr;
-        if(track.id==vehicle_ids::TR_SELF) cur_cluster_vec=&self_tr;
-        else if(track.id==vehicle_ids::TR_OTHER) cur_cluster_vec=&other_tr;
-        else if(track.id==vehicle_ids::BR_OTHER) cur_cluster_vec=&other_br;
-        
-        if(!track.initialized) continue;
-
-        if(cur_cluster_vec == nullptr) {
-            track.missed_frames++;
-            continue; // 未知id 前面也有处理了
-        }
-        if(cur_cluster_vec->empty()) {
-            track.missed_frames++;
-            continue;
-        }
-        if (!track.kf.predictTo(pointcloud_time_s)) {
-            track.missed_frames++;
-            continue;
-        }
-        
-        Eigen::Matrix<double, 2, 1> predictedMeasure = track.kf.get_H() * track.kf.state(); // H_ * X_
-        std::vector<const Cluster*> filtered_clusters;
-        filtered_clusters.reserve(cur_cluster_vec->size());
-        const Cluster* best_cluster = nullptr;
-        double min_distance = INFINITY;
-        // 挨个计算马氏距离
-        for (const Cluster* cluster : *cur_cluster_vec){
-            if (!std::isfinite(cluster->variance_x) || cluster->variance_x <= 0.0F ||
-                !std::isfinite(cluster->variance_y) || cluster->variance_y <= 0.0F) {
-                continue;
-            }
-            Eigen::Matrix<double, 2, 2> S = track.kf.predictedMeasurementCovariance(cluster->variance_x,cluster->variance_y); // 这边传入的是当前簇的x y方差
-            Eigen::Matrix<double, 2, 1> innovation(
-                cluster->mean_x - predictedMeasure(0),
-                cluster->mean_y - predictedMeasure(1));
-
-            Eigen::LDLT<Eigen::Matrix<double, 2, 2>> solver(S);
-            if (solver.info() != Eigen::Success) continue;
-
-            Eigen::Matrix<double, 2, 1> solved_innovation = solver.solve(innovation);
-            double mahalanobis_distance_squared = innovation.dot(solved_innovation);
-            if (std::isfinite(mahalanobis_distance_squared) && mahalanobis_distance_squared <= config_.max_mahalanobis_distance) {
-                filtered_clusters.push_back(cluster);
-                if (best_cluster == nullptr || mahalanobis_distance_squared < min_distance) {
-                    min_distance = mahalanobis_distance_squared;
-                    best_cluster = cluster;
-                }
-            }
-        }
-        if (best_cluster == nullptr) {
-            track.missed_frames++;
+    for (std::size_t id = 0; id < tracks_.size(); ++id) {
+        auto& track = tracks_[id];
+        const auto& candidates = by_id[id];
+        if (track.kf.isInitialized() && expired(track, time_s)) track = Tracker{};
+        if (!track.kf.isInitialized()) {
+            initialize(track, candidates, time_s);
+            // 第二次观测已用于设置初始状态，不能再用它更新，否则协方差会被压小。
             continue;
         }
 
-        // 移动 filtered_clusters 会让 best_cluster 失效，所以先复制选中的簇。
-        const Cluster selected_cluster = *best_cluster;
-        *cur_cluster_vec = std::move(filtered_clusters);
-        
-        // 执行 kf update
-        if (track.kf.update(selected_cluster.mean_x,selected_cluster.mean_y,pointcloud_time_s,selected_cluster.variance_x,selected_cluster.variance_y)) {
-            track.last_update_s = pointcloud_time_s;
+        // 空帧和候选全被拒绝都只做预测。每帧都推进，避免把多次短预测变成一次长预测。
+        if (!track.kf.predictTo(time_s)) continue;
+        if (associateAndUpdate(track.kf, candidates)) {
+            track.last_update_s = time_s;
             track.missed_frames = 0;
-        } else {
-            track.missed_frames++;
+        } else if (++track.missed_frames >= config_.max_missed_frame) {
+            track = Tracker{};
         }
     }
 }
 
-std::vector<TrackedTarget> VehicleTracker::snapshot(double pointcloud_time_s) const {
-    std::vector<TrackedTarget> target_vec ; 
-    for (const auto& track : tracks_){
-        if (!track.initialized) continue;
-
-        TrackedTarget cur_target;
-        const auto& estimate = track.kf.propagatedTo(pointcloud_time_s);
-        if (!estimate.has_value()) continue;
-
-        cur_target.id=static_cast<std::uint8_t>(track.id);
-        cur_target.age_since_update = pointcloud_time_s - track.last_update_s ; 
-        cur_target.x=estimate->state(0);
-        cur_target.y=estimate->state(1);
-        // Eigen::Matrix<double, 4, 1> state = estimate->state ; 
-        // Eigen::Matrix<double, 4, 4> covariance = estimate->covariance ;   
-        target_vec.emplace_back(cur_target);
+std::vector<TrackedTarget> VehicleTracker::snapshot(double time_s) const {
+    std::vector<TrackedTarget> targets;
+    for (std::size_t id = 0; id < tracks_.size(); ++id) {
+        const auto& track = tracks_[id];
+        if (!track.kf.isInitialized() || expired(track, time_s)) continue;
+        // 只读外推：40 Hz 发布不能把 10 Hz 量测使用的滤波器提前推进到未来。
+        const auto estimate = track.kf.propagatedTo(time_s);
+        if (!estimate) continue;
+        targets.push_back({static_cast<std::uint8_t>(id), estimate->state(0), estimate->state(1),
+                           time_s - track.last_update_s});
     }
-    
-    return target_vec;
+    return targets;
 }

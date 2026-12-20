@@ -5,6 +5,7 @@
 #include <std_msgs/msg/header.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 #include "vehicleExtraction.hpp"
+#include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 
 // 展示点云差分 roi 聚类后的结果
 
@@ -14,6 +15,8 @@ public:
     explicit ExtractionDisplay(rclcpp::Node& node);
     void publishPrior(const CloudT& prior);
     bool showBackground() const;
+    // 用发布给决策的同一份快照，按固定 ID 显示滤波位置和观测年龄。
+    void publishTracks(const vehicle_tracking_interfaces::msg::TrackedVehicles& tracks);
     void publish(const std_msgs::msg::Header& header, const CloudT& current, const CloudT& diff,
                  const CloudT& background, const CloudT& roi, const std::vector<Cluster>& clusters);
 
@@ -21,5 +24,6 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_pub_, current_pub_, background_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr diff_pub_, roi_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr clusters_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tracks_pub_;
     std::size_t previous_count_ = 0;
 };

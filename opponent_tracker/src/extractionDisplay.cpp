@@ -1,4 +1,6 @@
 #include "extractionDisplay.hpp"
+#include <algorithm>
+#include <cmath>
 #include <pcl_conversions/pcl_conversions.h>
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
@@ -35,6 +37,45 @@ ExtractionDisplay::ExtractionDisplay(rclcpp::Node& node) {
     diff_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/bg_diff", qos);
     roi_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/roi", qos);
     clusters_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/clusters", qos);
+    tracks_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/tracks", qos);
+}
+
+void ExtractionDisplay::publishTracks(const vehicle_tracking_interfaces::msg::TrackedVehicles& tracks) {
+    if (tracks_pub_->get_subscription_count() == 0) return;
+    MarkerArray markers;
+    for (int id : {vehicle_ids::TR_SELF, vehicle_ids::TR_OTHER, vehicle_ids::BR_OTHER}) {
+        const auto it = std::find_if(tracks.vehicles.begin(), tracks.vehicles.end(),
+            [id](const auto& v) { return v.id == id; });
+        Marker dot;
+        dot.header = tracks.header;
+        dot.ns = "track_positions";
+        dot.id = id;
+        dot.type = Marker::SPHERE;
+        dot.pose.orientation.w = 1.0;
+        dot.lifetime = rclcpp::Duration::from_seconds(0.5);
+        dot.action = it == tracks.vehicles.end() ? Marker::DELETE : Marker::ADD;
+        if (dot.action == Marker::ADD) {
+            dot.pose.position.x = it->x;
+            dot.pose.position.y = it->y;
+            dot.pose.position.z = 0.15;  // 仅用于显示，跟踪器只估计平面位置。
+            dot.scale.x = dot.scale.y = dot.scale.z = 0.20;
+            dot.color.r = 1.0f;
+            dot.color.b = 0.85f;
+            dot.color.a = 1.0f;
+        }
+        Marker label = dot;
+        label.ns = "track_labels";
+        label.type = Marker::TEXT_VIEW_FACING;
+        label.pose.position.z = 0.50;
+        label.scale.z = 0.16;
+        if (label.action == Marker::ADD) {
+            label.text = std::string(candidateName(id)) + "  " +
+                         std::to_string(std::lround(it->age_since_update * 1000)) + " ms";
+        }
+        markers.markers.push_back(std::move(dot));
+        markers.markers.push_back(std::move(label));
+    }
+    tracks_pub_->publish(markers);
 }
 
 void ExtractionDisplay::publishPrior(const CloudT& prior) {

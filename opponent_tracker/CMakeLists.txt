@@ -19,6 +19,10 @@ find_package(visualization_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(vehicle_tracking_interfaces REQUIRED)
 
+add_library(tracking_core STATIC src/vehicleTracker.cpp src/kalmanFilter.cpp)
+target_compile_features(tracking_core PUBLIC cxx_std_17)
+ament_target_dependencies(tracking_core pcl_conversions vehicle_tracking_interfaces)
+
 add_executable(opponent_tracker
       src/main.cpp
       src/bodyCloudTransform.cpp
@@ -28,6 +32,7 @@ add_executable(opponent_tracker
       src/extractionDisplay.cpp
 )
 target_compile_features(opponent_tracker PRIVATE cxx_std_17)
+target_link_libraries(opponent_tracker tracking_core)
 
 ament_target_dependencies(
   opponent_tracker
@@ -52,6 +57,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_motion_undistorter test/test_motion_undistorter.cpp src/motionUndistorter.cpp)
   target_include_directories(test_motion_undistorter PRIVATE src)
   ament_target_dependencies(test_motion_undistorter pcl_conversions)
+  ament_add_gtest(test_vehicle_tracker test/test_vehicle_tracker.cpp)
+  target_include_directories(test_vehicle_tracker PRIVATE src)
+  target_link_libraries(test_vehicle_tracker tracking_core)
 
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
