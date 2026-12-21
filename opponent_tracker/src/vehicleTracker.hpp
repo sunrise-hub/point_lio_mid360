@@ -1,6 +1,6 @@
 #pragma once
 #include "kalmanFIlter.hpp"
-#include "vehicleExtraction.hpp"
+#include "cluster.hpp"
 
 #include <array>
 #include <cstddef>
@@ -64,8 +64,7 @@ private:
     void initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s);
 
     // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
-    const InitialCandidate* selectConsistentCandidate(
-        const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
+    const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
 
     // 用已预测的滤波器筛选本帧同 ID 候选，仅用最优候选更新一次，成功返回 true。
     bool associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates) const;

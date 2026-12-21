@@ -9,6 +9,7 @@
 static_assert(vehicle_ids::TR_SELF == 0 && vehicle_ids::TR_OTHER == 1 && vehicle_ids::BR_OTHER == 2);
 
 VehicleTracker::VehicleTracker(TrackerConfig config) : config_(config) {
+    // 参数检验
     for (double value : {config.position_variance, config.velocity_variance, config.tentative_gate_m,
                          config.tentative_timeout_s, config.process_acceleration_std,
                          config.min_measurement_variance, config.max_measurement_variance,
@@ -27,8 +28,8 @@ void VehicleTracker::reset() {
     last_frame_s_.reset();
 }
 
-const InitialCandidate* VehicleTracker::selectConsistentCandidate(
-    const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const {
+// 通过判断两次观测的距离 来判断
+const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const {
     const InitialCandidate* best = nullptr;
     double best_distance_squared = config_.tentative_gate_m * config_.tentative_gate_m;
     for (const auto& a : previous) {
@@ -45,8 +46,8 @@ const InitialCandidate* VehicleTracker::selectConsistentCandidate(
     return best;
 }
 
-void VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*>& candidates,
-                                double time_s) {
+// 初始化
+void VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s) {
     // 空帧不抹掉上次观测，但也不能延长它的有效期。
     if (candidates.empty()) return;
     std::vector<InitialCandidate> current;
@@ -68,6 +69,7 @@ void VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*
     track.tentative_candidates.clear();
 }
 
+// 关联与更新 
 bool VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates) const {
     struct Candidate {
         const Cluster* cluster;
@@ -78,10 +80,8 @@ bool VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector<cons
     for (const auto* c : candidates) {
         // 簇内点并非独立的车辆中心观测，不直接除以点数。单面点云某轴方差可以为零；
         // 下限避免过度相信该轴，上限避免很分散的噪声簇凭借过大的 R 轻易通过门控。
-        const double rx = std::clamp<double>(c->variance_x, config_.min_measurement_variance,
-                                             config_.max_measurement_variance);
-        const double ry = std::clamp<double>(c->variance_y, config_.min_measurement_variance,
-                                             config_.max_measurement_variance);
+        const double rx = std::clamp<double>(c->variance_x, config_.min_measurement_variance,config_.max_measurement_variance);
+        const double ry = std::clamp<double>(c->variance_y, config_.min_measurement_variance,config_.max_measurement_variance);
         // 马氏距离：用预测误差和量测误差共同衡量偏差。S 越小，同样的位移越可疑。
         const Eigen::Vector2d residual = Eigen::Vector2d(c->mean_x, c->mean_y) - kf.position();
         const Eigen::Matrix2d S = kf.predictedMeasurementCovariance(rx, ry);
@@ -109,6 +109,7 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s)
     if (!std::isfinite(time_s) || (last_frame_s_ && time_s <= *last_frame_s_)) return;
     last_frame_s_ = time_s;
     std::array<std::vector<const Cluster*>, 3> by_id;
+    // 将簇按照id分类
     for (const auto& c : clusters) {
         if (c.id < 0 || static_cast<std::size_t>(c.id) >= tracks_.size()) continue;
         if (!std::isfinite(c.mean_x) || !std::isfinite(c.mean_y) ||
@@ -138,6 +139,7 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s)
     }
 }
 
+// 快照 用于发布
 std::vector<TrackedTarget> VehicleTracker::snapshot(double time_s) const {
     std::vector<TrackedTarget> targets;
     for (std::size_t id = 0; id < tracks_.size(); ++id) {

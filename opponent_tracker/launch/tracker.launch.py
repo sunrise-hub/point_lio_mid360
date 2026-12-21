@@ -9,9 +9,11 @@ from launch_ros.substitutions import FindPackageShare
 
 def launch_tracker(context):
     overrides = {
-        'isRed': ParameterValue(LaunchConfiguration('isRed'), value_type=bool),
         'prior_map_path': ParameterValue(LaunchConfiguration('prior_map_path'), value_type=str),
     }
+    is_red = LaunchConfiguration('isRed').perform(context)
+    if is_red:
+        overrides['isRed'] = is_red == 'true'
     voxel_size = LaunchConfiguration('voxel_size').perform(context)
     if voxel_size:
         overrides['extraction.voxel_size'] = float(voxel_size)
@@ -24,7 +26,8 @@ def launch_tracker(context):
 def generate_launch_description():
     share = FindPackageShare('opponent_tracker')
     return LaunchDescription([
-        DeclareLaunchArgument('isRed', choices=['true', 'false'], description='红方 true，蓝方 false'),
+        DeclareLaunchArgument('isRed', default_value='', choices=['', 'true', 'false'],
+                              description='红方 true，蓝方 false，留空使用 YAML 配置'),
         DeclareLaunchArgument('rviz', default_value='false', description='显示点云提取结果'),
         DeclareLaunchArgument('params_file', default_value=PathJoinSubstitution(
             [share, 'config', 'tracker.yaml'])),

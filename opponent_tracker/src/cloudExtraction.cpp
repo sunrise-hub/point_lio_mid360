@@ -1,12 +1,11 @@
-#include "vehicleExtraction.hpp"
+#include "cloudExtraction.hpp"
 #include <pcl/common/point_tests.h>
 #include <queue>
 #include <stdexcept>
-#include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
-vehicleExtraction::vehicleExtraction(const CloudT::ConstPtr& prior_cloud_ptr,
-                                     const ExtractionConfig& config, bool isRed)
-    : config_(config), isRed_(isRed)
+cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr,
+                                     const ExtractionConfig& config)
+    : config_(config)
 {
     if (!prior_cloud_ptr || prior_cloud_ptr->empty()) {
         throw std::invalid_argument("先验地图为空");
@@ -16,26 +15,17 @@ vehicleExtraction::vehicleExtraction(const CloudT::ConstPtr& prior_cloud_ptr,
         config.min_grid_points <= 0 || config.min_grid_nums <= 0) {
         throw std::invalid_argument("体素尺寸、栅格尺寸、栅格点数和连通域栅格数必须为正");
     }
-    if (!(config.x_min < config.x_max && config.y_min < config.y_max &&
-          config.z_min < config.z_max && std::isfinite(config.z_min) && std::isfinite(config.z_max))) {
-        throw std::invalid_argument("ROI 各轴下限必须小于上限");
-    }
-    const double width = std::ceil((config.x_max - config.x_min) / config.grid_size);
-    const double height = std::ceil((config.y_max - config.y_min) / config.grid_size);
-    if (width * height > std::numeric_limits<int>::max()) {
-        throw std::invalid_argument("ROI 栅格数超出索引范围");
-    }
     initSet(*prior_cloud_ptr); // 实例初始化的时候就把先验地图转为体素地图了
 }
 
-void vehicleExtraction::initSet(const CloudT& prior_cloud) {
+void cloudExtraction::initSet(const CloudT& prior_cloud) {
     prior_voxels_set_.reserve(prior_cloud.size());
     for (const auto& point : prior_cloud) {
         if (pcl::isFinite(point)) prior_voxels_set_.insert(getVoxelKey(point));
     }
 }
 
-CloudT::Ptr vehicleExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background) const {
+CloudT::Ptr cloudExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background) const {
     auto output_cloud_ptr=std::make_shared<CloudT>();
     output_cloud_ptr->header = current_cloud->header;
     output_cloud_ptr->reserve(current_cloud->size());
@@ -55,36 +45,25 @@ CloudT::Ptr vehicleExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, Clo
     return output_cloud_ptr ;
 }
 
-CloudT::Ptr vehicleExtraction::roiProcess(const CloudT::Ptr& input){ // 用bgDiff的输出作为输入
-    auto output_ptr = std::make_shared<CloudT>();
-    output_ptr->reserve(input->size());
-    output_ptr->header = input->header;
-    // 在roi区域的都去掉
-    for (const auto& point : *input) {
-        // XY 上界与栅格索引一致，避免边界点落到下一行或列。
-        if (!pcl::isFinite(point) || point.x < config_.x_min || point.x >= config_.x_max ||
-            point.y < config_.y_min || point.y >= config_.y_max ||
-            point.z < config_.z_min || point.z > config_.z_max) continue;
-        const bool excluded = std::any_of(config_.exclude.begin(), config_.exclude.end(),
-            [&](const Rect& rect) { return rect.contains(point.x, point.y); });
-        if (!excluded) output_ptr->push_back(point);
-    }
-    return output_ptr;
-}
-
-std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { // 点云聚类
+std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const Rect& bounds) const {
     if (input->empty()) return {};
 
-    int W = static_cast<int>(std::ceil((config_.x_max - config_.x_min) / config_.grid_size));
-    int H = static_cast<int>(std::ceil((config_.y_max - config_.y_min) / config_.grid_size));
+    const double width = std::ceil((bounds.max_x - bounds.min_x) / config_.grid_size);
+    const double height = std::ceil((bounds.max_y - bounds.min_y) / config_.grid_size);
+    if (!(width > 0 && height > 0 && width * height <= std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("ROI 栅格数超出索引范围");
+    }
+    const int W = static_cast<int>(width);
+    const int H = static_cast<int>(height);
     // 展平数组
     std::vector<GridCell> cells(W * H);
     // 建格子：遍历点云，落到对应格子
     for (std::size_t i=0;i<input->size();++i){
         const auto& point = input->points[i];
-        int gx = static_cast<int>((point.x - config_.x_min) / config_.grid_size);
-        int gy = static_cast<int>((point.y - config_.y_min) / config_.grid_size);
-        if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;  // 越界丢弃
+        if (!bounds.contains(point.x, point.y)) continue;
+        // 传递区含上边界，恰好落在边缘的点归入最后一格。
+        int gx = std::min(W - 1, static_cast<int>((point.x - bounds.min_x) / config_.grid_size));
+        int gy = std::min(H - 1, static_cast<int>((point.y - bounds.min_y) / config_.grid_size));
         GridCell& c = cells[gy * W + gx];   // 展平索引
         // 更新格子信息
         c.x_index = gx;
@@ -173,23 +152,7 @@ std::vector<Cluster> vehicleExtraction::clustering(const CloudT::Ptr& input) { /
     return clusters;
 }
 
-// 这里的判断逻辑很简单，只要在L1区域就认为是对方的BR，其他情况根据是否在自家地面区域来判断是自家TR还是对方TR。有一个情况没有覆盖到，就是一开始Br是在地面的，这样子无法得到br的正确id.（不过这种情况下，决策应该也不需要吧）
-void vehicleExtraction::setClusterId (std::vector<Cluster>& clusters) {
-    for (auto& cluster : clusters) {
-        const float x = cluster.mean_x, y = cluster.mean_y;
-        if (config_.total_l1.contains(x, y)) {
-            cluster.id = vehicle_ids::BR_OTHER;
-            continue;
-        }
-        const bool red = config_.ground_red.contains(x, y);
-        const bool blue = config_.ground_blue.contains(x, y);
-        // 中线或未覆盖的区域无法唯一判定阵营。
-        if (red == blue) cluster.id = -1;
-        else cluster.id = (red == isRed_) ? vehicle_ids::TR_SELF : vehicle_ids::TR_OTHER;
-    }
-}
-
-int64_t vehicleExtraction::getVoxelKey(const pcl::PointXYZI& point) const{
+int64_t cloudExtraction::getVoxelKey(const pcl::PointXYZI& point) const{
     int index_x=std::floor(point.x/config_.voxel_size); // 不加floor -0.1/0.2 会被截为0 而原本0.1/0.2也是截为0 会冲突 这里floor是-1
     int index_y=std::floor(point.y/config_.voxel_size);
     int index_z=std::floor(point.z/config_.voxel_size);

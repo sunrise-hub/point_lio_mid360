@@ -4,7 +4,8 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
-#include "vehicleExtraction.hpp"
+#include "cluster.hpp"
+#include "common_types.hpp"
 #include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 
 // 展示点云差分 roi 聚类后的结果

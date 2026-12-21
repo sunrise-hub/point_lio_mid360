@@ -50,32 +50,35 @@
 #include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 #include "vehicle_tracking_interfaces/msg/tracked_vehicle.hpp"
 #include "priorMap.hpp"
-#include "vehicleExtraction.hpp"
+#include "cloudExtraction.hpp"
+#include "fieldRegions.hpp"
+#include <iomanip>
+#include <sstream>
 #include "vehicleTracker.hpp"
 #include "extractionDisplay.hpp"
 
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
-        display_(*this), tracker_(readTrackerConfig()) {
+        display_(*this), tracker_(readTrackerConfig()),
+        is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_) {
         //声明参数并存到成员
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
         prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
         if (!std::isfinite(publish_hz_) || publish_hz_ <= 0) {
             throw std::invalid_argument("publish_hz 必须为正数");
         }
-        const bool isRed = this->declare_parameter<bool>("isRed");
         const auto config = readExtractionConfig();
 
         // 初始化地图
         prior_map_stage_.loadPriorMap(prior_map_path_);
 
         // 先验地图只建一次体素索引,后续所有点云帧共用。
-        extractor_ = std::make_unique<vehicleExtraction>(
-            prior_map_stage_.getPriorMap(), config, isRed);
+        extractor_ = std::make_unique<cloudExtraction>(
+            prior_map_stage_.getPriorMap(), config);
         display_.publishPrior(*prior_map_stage_.getPriorMap());
-        RCLCPP_INFO(get_logger(), "车辆提取器已初始化，己方%s，差分体素 %.3f m，聚类栅格 %.3f m",
-            isRed ? "红方" : "蓝方", config.voxel_size, config.grid_size);
+        RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，聚类栅格 %.3f m",
+            is_red_ ? "红方" : "蓝方", config.voxel_size, config.grid_size);
 
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         body_transform_ = std::make_unique<BodyCloudTransform>(*this,
@@ -95,11 +98,13 @@ public:
 private:
     ExtractionDisplay display_;
     VehicleTracker tracker_;
+    const bool is_red_;
+    const FieldRegions field_;
     std::optional<rclcpp::Time> last_node_time_;
     rclcpp::Publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
     PriorMapStage prior_map_stage_;
-    std::unique_ptr<vehicleExtraction> extractor_;
+    std::unique_ptr<cloudExtraction> extractor_;
     std::unique_ptr<BodyCloudTransform> body_transform_;
     std::string prior_map_path_;
     double publish_hz_ ;
@@ -111,14 +116,10 @@ private:
         config.tentative_timeout_s = declare_parameter<double>("tracker.tentative_timeout_s", config.tentative_timeout_s);
         config.position_variance = declare_parameter<double>("tracker.position_variance", config.position_variance);
         config.velocity_variance = declare_parameter<double>("tracker.velocity_variance", config.velocity_variance);
-        config.process_acceleration_std = declare_parameter<double>(
-            "tracker.process_acceleration_std", config.process_acceleration_std);
-        config.min_measurement_variance = declare_parameter<double>(
-            "tracker.min_measurement_variance", config.min_measurement_variance);
-        config.max_measurement_variance = declare_parameter<double>(
-            "tracker.max_measurement_variance", config.max_measurement_variance);
-        config.max_mahalanobis_distance = declare_parameter<double>(
-            "tracker.max_mahalanobis_distance", config.max_mahalanobis_distance);
+        config.process_acceleration_std = declare_parameter<double>("tracker.process_acceleration_std", config.process_acceleration_std);
+        config.min_measurement_variance = declare_parameter<double>("tracker.min_measurement_variance", config.min_measurement_variance);
+        config.max_measurement_variance = declare_parameter<double>("tracker.max_measurement_variance", config.max_measurement_variance);
+        config.max_mahalanobis_distance = declare_parameter<double>("tracker.max_mahalanobis_distance", config.max_mahalanobis_distance);
         const int missed = declare_parameter<int>("tracker.max_missed_frame", config.max_missed_frame);
         if (missed <= 0) throw std::invalid_argument("tracker.max_missed_frame 必须为正整数");
         config.max_missed_frame = missed;
@@ -159,12 +160,21 @@ private:
         config.grid_size = declare_parameter<double>("extraction.grid_size", config.voxel_size);
         config.min_grid_points = declare_parameter<int>("extraction.min_grid_points", config.min_grid_points);
         config.min_grid_nums = declare_parameter<int>("extraction.min_grid_nums", config.min_grid_nums);
-        config.x_min = declare_parameter<double>("extraction.roi.x_min");
-        config.x_max = declare_parameter<double>("extraction.roi.x_max");
-        config.y_min = declare_parameter<double>("extraction.roi.y_min");
-        config.y_max = declare_parameter<double>("extraction.roi.y_max");
+        return config;
+    }
+
+    // 场地几何独立于聚类参数，车辆分类和己方传递区共用同一个阵营设置。
+    FieldConfig readFieldConfig() {
+        FieldConfig config;
+        config.bounds.min_x = declare_parameter<double>("extraction.roi.x_min");
+        config.bounds.max_x = declare_parameter<double>("extraction.roi.x_max");
+        config.bounds.min_y = declare_parameter<double>("extraction.roi.y_min");
+        config.bounds.max_y = declare_parameter<double>("extraction.roi.y_max");
         config.z_min = declare_parameter<double>("extraction.roi.z_min");
         config.z_max = declare_parameter<double>("extraction.roi.z_max");
+        config.transfer_red = readRect("extraction.transfer.red");
+        config.transfer_blue = readRect("extraction.transfer.blue");
+        config.transfer_surface_z = declare_parameter<double>("extraction.transfer.surface_z");
         const char* names[] = {
             "red_store", "blue_store", "north_public", "south_public",
             "l1_1", "l1_2", "l1_3", "l1_4", "l1_share_1", "l1_share_2",
@@ -181,21 +191,31 @@ private:
     }
 
     void processMapCloud(const std_msgs::msg::Header& map_header, const CloudT::Ptr& cloud_ptr) {
-        // 差分结果保留传递区点云,后续可在车辆 ROI 过滤前单独识别块。
+        // 每帧只差分一次。车辆和传递区的簇索引分别对应各自的 ROI 点云。
         CloudT background;
         const bool show_background = display_.showBackground();
         const auto diff_cloud = extractor_->bgDiff(cloud_ptr, show_background ? &background : nullptr);
-        const auto roi_cloud = extractor_->roiProcess(diff_cloud);
-        auto clusters = extractor_->clustering(roi_cloud);
-        extractor_->setClusterId(clusters);
+        const auto roi = field_.roiProcess(*diff_cloud);
+        auto clusters = extractor_->clustering(roi.vehicles, field_.bounds());
+        field_.setClusterId(clusters);
         // 更新使用帧尾采样时间而非回调到达时间；空帧也要驱动所有已初始化目标预测。
         trackingNow();
         tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds());
-        display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi_cloud, clusters);
+        display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters);
+
+        // 己方传递区只做单帧观测。相邻块可能连成一个簇，未检出也不能直接断定为空。
+        const auto blocks = extractor_->clustering(roi.transfer, field_.ownTransfer());
+        std::ostringstream positions;
+        positions << std::fixed << std::setprecision(2);
+        for (const auto& block : blocks) {
+            positions << " (" << block.mean_x << ", " << block.mean_y << ", z_max=" << block.z_max << ")";
+        }
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-            "当前帧 %zu,差分保留 %zu,ROI %zu,候选簇 %zu",
-            cloud_ptr->size(), diff_cloud->size(), roi_cloud->size(), clusters.size());
+            "当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,块候选 %zu%s",
+            cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),
+            roi.transfer->size(), blocks.size(), positions.str().c_str());
     }
+
     void timerCallback() {
         const auto stamp = trackingNow();
         vehicle_tracking_interfaces::msg::TrackedVehicles msg;
@@ -233,9 +253,40 @@ int main(int argc, char ** argv) {
 
 /*
 第二版（暂定）：
-    1 原始点云过滤掉太多,不直接用这个话题的数据
+    1 原始点云过滤掉太多,不直接用这个话题的数据 （finished）
 
-    2 担心一个点：先验图与比赛实际的场地区别有点大,所以考虑要不要融合已经建好的地图进行处理（前提：那边要有一定能够的动态污染的处理）
+    2 担心一个点：先验图与比赛实际的场地区别有点大,所以考虑要不要融合已经建好的地图进行处理（前提：那边要有一定能够的动态污染的处理）  （应该是不用了）
 
-    3 后续再说
+    3 传递区怎么处理呢：
+
+    4.簇的方差作为量测噪声是否合理
+       
+        目前使用：
+
+        R(0,0) = cluster.variance_x;
+        R(1,1) = cluster.variance_y;
+
+        这里计算的是簇内所有点的空间分布方差。
+
+        但是卡尔曼滤波器中的 R 描述的是目标位置观测误差的协方差。
+
+        这两个量有一定关联，却存在区别。
+
+        举个例子：
+
+        簇A：   ●●●
+
+        簇B：   ● ● ● ● ● ● ● ● ● ●
+
+        簇 B 的空间方差通常更大，因此按照当前逻辑，滤波器会更不相信它的中心坐标。
+
+        但是簇 B 可能拥有更多有效的点，中心坐标反而更加稳定。
+
+        还有一个问题与马氏距离有关：
+
+        d²=(z-Hx)^{T}(HPH^{T}+R)⁻¹(z-Hx)
+
+        当一个簇的方差特别大时，在其他条件相同的情况下，马氏距离反而会变小。
+
+        因此一个范围很大的噪声簇，有可能比一个位置更接近预测值的小簇更容易被选中。
 */

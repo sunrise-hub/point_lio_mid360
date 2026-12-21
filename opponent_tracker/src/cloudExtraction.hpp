@@ -1,14 +1,20 @@
 #pragma once
 
 #include "common_types.hpp"
+#include "cluster.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <unordered_set>
 #include <vector>
+
+/*
+    将原本的而vehicleExtraction 拆分为了两个类：fieldRegion 和 cloudExtraction
+    这样子，现在的cloudEXtraction类的职责就比较清晰，可以视为一个工具类，只负责点云的处理，不需要考虑是否是红蓝方，还是是识别块还是车
+    这个类主要负责：背景差分、栅格化、BFS 聚类（这个被 车辆和块 共同使用）、簇特征计算
+*/
 
 struct Rect{
     float min_x{}, max_x{}, min_y{}, max_y{};
@@ -29,9 +35,6 @@ struct ExtractionConfig {
     double grid_size{};  // 二维聚类栅格边长，单位 m
     int min_grid_points = 5;
     int min_grid_nums = 3;
-    float x_min{}, x_max{}, y_min{}, y_max{}, z_min{}, z_max{};
-    std::array<Rect, 14> exclude{};
-    Rect ground_red, ground_blue, total_l1;
 };
 
 // 一个栅格
@@ -47,43 +50,26 @@ struct GridCell {
     bool empty() const { return point_indices.empty(); }
 };
 
-struct Cluster {
-    int id = -1; // 该簇的id
-    int grid_count = 0; // 该簇包含的格子数量
-    int min_gx = std::numeric_limits<int>::max();
-    int max_gx = std::numeric_limits<int>::lowest();
-    int min_gy = std::numeric_limits<int>::max();       
-    int max_gy = std::numeric_limits<int>::lowest();
-    float mean_x = 0 ; // 该簇的坐标x平均 
-    float mean_y = 0 ; // 该簇的坐标y平均
-    float variance_x = 0; // 该簇所有点在x方向的方差
-    float variance_y = 0; // 该簇所有点在y方向的方差
-    float z_min = std::numeric_limits<float>::max();
-    float z_max = std::numeric_limits<float>::lowest();
-    std::vector<int> point_indices; // 存储属于该簇的点的索引
-};
-
-
-// 这个类输出三个区域的多个点云簇
-class vehicleExtraction{
+// 通用点云算法。初始化时索引先验地图，每帧差分一次，各 ROI 分别执行同一套栅格聚类。
+// 不依赖阵营、车辆 ID 或块的判定规则。
+class cloudExtraction {
 public:
-    vehicleExtraction(const CloudT::ConstPtr& prior_cloud_ptr,
-                      const ExtractionConfig& config, bool isRed);
+    // 根据先验点云和算法参数创建可重复使用的体素索引。
+    cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, const ExtractionConfig& config);
 
-    // background 可选，输出本帧命中先验体素而被剔除的点。
+    // 返回未命中先验体素的有限点，background 可选接收被剔除的背景点。
     CloudT::Ptr bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background = nullptr) const;
 
-    CloudT::Ptr roiProcess(const CloudT::Ptr& input); // 用bgDiff的输出作为输入
-
-    std::vector<Cluster> clustering(const CloudT::Ptr& input); // 点云聚类
-
-    void setClusterId (std::vector<Cluster>& clusters) ;
+    // 在给定矩形内对单帧点云做八邻域聚类，返回各簇及其在输入中的点索引。
+    std::vector<Cluster> clustering(const CloudT::Ptr& input, const Rect& bounds) const;
 
 private:
     const ExtractionConfig config_;
-    const bool isRed_; // 红方为 true，对应 y > 0
     std::unordered_set<int64_t> prior_voxels_set_;
 
+    // 将先验地图的有限点写入体素集合。
     void initSet(const CloudT& prior_cloud);
+
+    // 将一个点所在的三维体素编码为整数键。
     int64_t getVoxelKey(const pcl::PointXYZI& point) const;
 };

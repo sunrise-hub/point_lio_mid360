@@ -2,11 +2,12 @@ vehicle_tracker_node:
   
   ros__parameters:
   
+    isRed: false  # 赛前设置己方阵营，红方 true，蓝方 false。启动参数可覆盖。
     publish_hz: 40.0
 
     tracker:
-      tentative_gate_m: 0.50  # 初始化两次观测的最大位移 (m)
-      tentative_timeout_s: 0.50  # 两次观测允许的时间间隔 (s)，中间允许漏检
+      tentative_gate_m: 0.50  # 初始化两次观测的最大位移 (m)  这个可能要再考量一下  其实这样子有一个问题啊 如果是固定不东的东西被识别成簇了 那它很容易通过初始化啊 
+      tentative_timeout_s: 0.50  # 两次观测允许的时间间隔 (s)，中间允许漏检   这个也可以考虑
       position_variance: 0.0225  # 初始位置方差 (m²)
       velocity_variance: 4.0  # 初始速度方差 ((m/s)²)
       process_acceleration_std: 1.0  # 过程噪声加速度标准差 (m/s²)
@@ -24,7 +25,7 @@ vehicle_tracker_node:
       tf_wait_ms: 200  # 帧尾里程计和 map -> base_link TF 共用的等待上限 (ms)
 
     motion_undistortion:
-      enabled: true  # 关闭时不订阅里程计，恢复整帧使用帧尾 TF
+      enabled: true  # 关闭时不订阅里程计，恢复整帧使用帧尾 TF  开着运动补偿
       odom_topic: /aft_mapped_to_init  # Point-LIO 的 IMU 位姿，非底盘全局位姿
       buffer_duration: 1.0  # 历史位姿缓存 (s)
       max_pose_gap: 0.15  # 相邻位姿允许的最大间隔 (s)，10 Hz 正常约为 0.1 s
@@ -42,7 +43,12 @@ vehicle_tracker_node:
         z_min: 0.1
         z_max: 2.0
 
-      # 两侧传递区保留，不在下列 14 个剔除区内。切换阵营不改变场地几何。
+      # map 系坐标 (m)。车辆排除两侧传递区，只对己方台面上方的点单独聚类。
+      transfer:
+        red: [-1.8, 3.0, -0.8, 4.0]
+        blue: [-1.8, -4.0, -0.8, -3.0]
+        surface_z: 0.6
+
       exclude:
         red_store:   [4.5, 3.5, 5.5, 5.5]
         blue_store:  [4.5, -5.5, 5.5, -3.5]

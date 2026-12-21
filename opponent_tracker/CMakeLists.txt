@@ -23,16 +23,19 @@ add_library(tracking_core STATIC src/vehicleTracker.cpp src/kalmanFilter.cpp)
 target_compile_features(tracking_core PUBLIC cxx_std_17)
 ament_target_dependencies(tracking_core pcl_conversions vehicle_tracking_interfaces)
 
+add_library(extraction_core STATIC src/cloudExtraction.cpp src/fieldRegions.cpp)
+target_compile_features(extraction_core PUBLIC cxx_std_17)
+ament_target_dependencies(extraction_core pcl_conversions vehicle_tracking_interfaces)
+
 add_executable(opponent_tracker
       src/main.cpp
       src/bodyCloudTransform.cpp
       src/motionUndistorter.cpp
       src/priorMap.cpp
-      src/vehicleExtraction.cpp
       src/extractionDisplay.cpp
 )
 target_compile_features(opponent_tracker PRIVATE cxx_std_17)
-target_link_libraries(opponent_tracker tracking_core)
+target_link_libraries(opponent_tracker tracking_core extraction_core)
 
 ament_target_dependencies(
   opponent_tracker
@@ -51,9 +54,9 @@ ament_target_dependencies(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_extraction test/test_extraction.cpp src/vehicleExtraction.cpp)
+  ament_add_gtest(test_extraction test/test_extraction.cpp)
   target_include_directories(test_extraction PRIVATE src)
-  ament_target_dependencies(test_extraction pcl_conversions vehicle_tracking_interfaces)
+  target_link_libraries(test_extraction extraction_core)
   ament_add_gtest(test_motion_undistorter test/test_motion_undistorter.cpp src/motionUndistorter.cpp)
   target_include_directories(test_motion_undistorter PRIVATE src)
   ament_target_dependencies(test_motion_undistorter pcl_conversions)
