@@ -30,11 +30,27 @@ vehicle_tracker_node:
       buffer_duration: 1.0  # 历史位姿缓存 (s)
       max_pose_gap: 0.15  # 相邻位姿允许的最大间隔 (s)，10 Hz 正常约为 0.1 s
   
+    # 己方传递区单帧观测，以下为待实测调整的初值。
+    block_detector:
+      min_height: 0.05          # 差分点至少高出台面这么多才参与聚类 (m)
+      surface_tolerance: 0.03   # 台面点相对标称高度的上下容差 (m)
+      surface_grid_size: 0.10   # 统计台面可见性的栅格边长 (m)
+      min_visible_ratio: 0.60   # 无候选簇时，台面覆盖率达到该值才判空  这些个参数需要详细调整
+
     extraction:
       voxel_size: 0.02  # 三维背景差分体素边长，单位 m
-      grid_size: 0.04  # 二维聚类栅格边长，单位 m
-      min_grid_points: 4
-      min_grid_nums: 3
+      
+      # 两个分支共用八邻域聚类算法，栅格边长 (m) 和密度门限可独立调整。
+      vehicle_cluster:
+        grid_size: 0.04
+        min_grid_points: 4
+        min_grid_nums: 3
+
+      block_cluster:
+        grid_size: 0.04
+        min_grid_points: 4
+        min_grid_nums: 3
+
       roi:
         x_min: -5.5
         x_max: 5.5

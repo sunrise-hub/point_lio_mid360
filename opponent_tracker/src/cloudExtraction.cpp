@@ -3,17 +3,19 @@
 #include <queue>
 #include <stdexcept>
 
-cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr,
-                                     const ExtractionConfig& config)
-    : config_(config)
-{
+void ClusterConfig::validate() const {
+    if (!std::isfinite(grid_size) || grid_size <= 0 || min_grid_points <= 0 || min_grid_nums <= 0) {
+        throw std::invalid_argument("栅格尺寸、栅格点数和连通域栅格数必须为正");
+    }
+}
+
+cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size)
+    : voxel_size_(voxel_size) {
     if (!prior_cloud_ptr || prior_cloud_ptr->empty()) {
         throw std::invalid_argument("先验地图为空");
     }
-    if (!std::isfinite(config.voxel_size) || config.voxel_size <= 0 ||
-        !std::isfinite(config.grid_size) || config.grid_size <= 0 ||
-        config.min_grid_points <= 0 || config.min_grid_nums <= 0) {
-        throw std::invalid_argument("体素尺寸、栅格尺寸、栅格点数和连通域栅格数必须为正");
+    if (!std::isfinite(voxel_size_) || voxel_size_ <= 0) {
+        throw std::invalid_argument("差分体素尺寸必须为有限正数");
     }
     initSet(*prior_cloud_ptr); // 实例初始化的时候就把先验地图转为体素地图了
 }
@@ -45,11 +47,12 @@ CloudT::Ptr cloudExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, Cloud
     return output_cloud_ptr ;
 }
 
-std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const Rect& bounds) const {
+std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const Rect& bounds,const ClusterConfig& config) const {
+    config.validate();
     if (input->empty()) return {};
 
-    const double width = std::ceil((bounds.max_x - bounds.min_x) / config_.grid_size);
-    const double height = std::ceil((bounds.max_y - bounds.min_y) / config_.grid_size);
+    const double width = std::ceil((bounds.max_x - bounds.min_x) / config.grid_size);
+    const double height = std::ceil((bounds.max_y - bounds.min_y) / config.grid_size);
     if (!(width > 0 && height > 0 && width * height <= std::numeric_limits<int>::max())) {
         throw std::invalid_argument("ROI 栅格数超出索引范围");
     }
@@ -62,8 +65,8 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
         const auto& point = input->points[i];
         if (!bounds.contains(point.x, point.y)) continue;
         // 传递区含上边界，恰好落在边缘的点归入最后一格。
-        int gx = std::min(W - 1, static_cast<int>((point.x - bounds.min_x) / config_.grid_size));
-        int gy = std::min(H - 1, static_cast<int>((point.y - bounds.min_y) / config_.grid_size));
+        int gx = std::min(W - 1, static_cast<int>((point.x - bounds.min_x) / config.grid_size));
+        int gy = std::min(H - 1, static_cast<int>((point.y - bounds.min_y) / config.grid_size));
         GridCell& c = cells[gy * W + gx];   // 展平索引
         // 更新格子信息
         c.x_index = gx;
@@ -82,7 +85,7 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
     for(int k=0;k<W*H;++k){
         if(labels[k]!=-1) continue; // 已经标记过了
         const auto& cell=cells[k];
-        if(cell.empty()||(cell.point_indices.size()<static_cast<std::size_t>(config_.min_grid_points))){ // 这边过滤掉噪声点
+        if(cell.empty()||(cell.point_indices.size()<static_cast<std::size_t>(config.min_grid_points))){ // 这边过滤掉噪声点
             labels[k]=-2;
             continue;
         }
@@ -106,7 +109,7 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
                     int index=(gy+dj)*W+(gx+di);
                     const GridCell& nb = cells[index];
                     if(labels[index]!=-1) continue; // 已经标记过了
-                    if(nb.empty()||(nb.point_indices.size()<static_cast<std::size_t>(config_.min_grid_points))){ // 这边过滤掉噪声点
+                    if(nb.empty()||(nb.point_indices.size()<static_cast<std::size_t>(config.min_grid_points))){ // 这边过滤掉噪声点
                         labels[index]=-2;
                         continue;
                     }
@@ -117,7 +120,7 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
             }
         }
         // 到这里处理完了一个簇 v里面是这一个簇的所有格子索引
-        if(v.size()>=static_cast<std::size_t>(config_.min_grid_nums)){ // 过滤掉小簇
+        if(v.size()>=static_cast<std::size_t>(config.min_grid_nums)){ // 过滤掉小簇
             Cluster cluster;
             cluster.grid_count=v.size();
             float sum_x=0.f,sum_y=0.f;
@@ -153,9 +156,9 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
 }
 
 int64_t cloudExtraction::getVoxelKey(const pcl::PointXYZI& point) const{
-    int index_x=std::floor(point.x/config_.voxel_size); // 不加floor -0.1/0.2 会被截为0 而原本0.1/0.2也是截为0 会冲突 这里floor是-1
-    int index_y=std::floor(point.y/config_.voxel_size);
-    int index_z=std::floor(point.z/config_.voxel_size);
+    int index_x=std::floor(point.x/voxel_size_); // 不加floor -0.1/0.2 会被截为0 而原本0.1/0.2也是截为0 会冲突 这里floor是-1
+    int index_y=std::floor(point.y/voxel_size_);
+    int index_z=std::floor(point.z/voxel_size_);
     // 现在这样处理 负数是以补码形式存的 前面那些会被截掉 比如-1 会变成21个1 转成十进制是两百多万 这里直接这样子写 是因为几乎不可能会出现体素坐标为两百多万的
     int64_t key = (static_cast<int64_t>(index_x) & 0x1FFFFF) << 42  // 0x1FFFFF二进制是21个1，将高于21位的数据全都去掉，左移到42-62
                 | (static_cast<int64_t>(index_y) & 0x1FFFFF) << 21  // 21-41

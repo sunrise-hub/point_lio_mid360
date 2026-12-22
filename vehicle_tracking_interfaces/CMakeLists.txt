@@ -13,6 +13,8 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TrackedVehicle.msg"
   "msg/TrackedVehicles.msg"
+  "msg/BlockPosition.msg"
+  "msg/TransferZone.msg"
   DEPENDENCIES std_msgs
 )
 

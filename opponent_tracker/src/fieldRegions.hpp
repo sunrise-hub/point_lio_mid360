@@ -14,7 +14,7 @@ struct FieldConfig {
     std::array<Rect, 14> exclude{};
     Rect ground_red, ground_blue, total_l1;
     Rect transfer_red, transfer_blue;
-    float transfer_surface_z{};
+    double transfer_surface_z{};
 };
 
 struct RoiClouds {
@@ -28,8 +28,11 @@ public:
     // 根据比赛阵营选定己方传递区，红蓝双方使用同一份场地坐标。
     FieldRegions(const FieldConfig& config, bool isRed);
 
-    // 单次遍历差分点云，得到互不重叠的车辆点云和己方传递区台面上方的点云。
-    RoiClouds roiProcess(const CloudT& input) const;
+    // 分流差分点云，己方传递区仅保留达到块最低绝对高度的点，车辆始终排除两侧传递区。
+    RoiClouds roiProcess(const CloudT& input, float block_min_z) const;
+
+    // 返回传递区台面在 map 系下的高度 (m)。
+    double transferSurfaceZ() const { return config_.transfer_surface_z; }
 
     // 根据簇均值和阵营填写车辆 ID，L1 优先。
     void setClusterId(std::vector<Cluster>& clusters) const;

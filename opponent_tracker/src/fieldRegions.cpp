@@ -12,7 +12,7 @@ FieldRegions::FieldRegions(const FieldConfig& config, bool isRed)
     }
 }
 
-RoiClouds FieldRegions::roiProcess(const CloudT& input) const {
+RoiClouds FieldRegions::roiProcess(const CloudT& input, float block_min_z) const {
     RoiClouds roi;
     roi.vehicles->reserve(input.size());
     roi.vehicles->header = roi.transfer->header = input.header;
@@ -25,7 +25,7 @@ RoiClouds FieldRegions::roiProcess(const CloudT& input) const {
 
         // 两侧传递区含边界，均不参与车辆聚类。块分支只看己方台面以上的点。
         if (own.contains(point.x, point.y)) {
-            if (point.z > config_.transfer_surface_z) roi.transfer->push_back(point);
+            if (point.z >= block_min_z) roi.transfer->push_back(point);
             continue;
         }
         if (other.contains(point.x, point.y) || point.z < config_.z_min || point.z > config_.z_max) continue;

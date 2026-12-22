@@ -38,22 +38,24 @@
 可执行文件名字：opponent_tracker
 当前节点的名字：vehicle_tracker_node
 订阅的话题名字：/cloud_registered_body、/aft_mapped_to_init（运动补偿开启时）
-发布的话题名字：/tracked_vehicles
+发布的话题名字：/tracked_vehicles、/transfer_zone
 */
 
 #include <rclcpp/rclcpp.hpp>
 #include "bodyCloudTransform.hpp"
 #include <functional> // for std::bind, std::placeholders
+#include <iomanip>
+#include <sstream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include "vehicle_tracking_interfaces/msg/tracked_vehicles.hpp"
 #include "vehicle_tracking_interfaces/msg/tracked_vehicle.hpp"
+#include "vehicle_tracking_interfaces/msg/transfer_zone.hpp"
+#include "blockDetector.hpp"
 #include "priorMap.hpp"
 #include "cloudExtraction.hpp"
 #include "fieldRegions.hpp"
-#include <iomanip>
-#include <sstream>
 #include "vehicleTracker.hpp"
 #include "extractionDisplay.hpp"
 
@@ -61,24 +63,31 @@ class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
         display_(*this), tracker_(readTrackerConfig()),
-        is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_) {
+        is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_),
+        block_detector_(field_.ownTransfer(), field_.transferSurfaceZ(), readBlockConfig()) {
         //声明参数并存到成员
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
         prior_map_path_=this->declare_parameter<std::string>("prior_map_path","map.pcd") ;
         if (!std::isfinite(publish_hz_) || publish_hz_ <= 0) {
             throw std::invalid_argument("publish_hz 必须为正数");
         }
-        const auto config = readExtractionConfig();
+        const double voxel_size = declare_parameter<double>("extraction.voxel_size");
+        // 兼容旧 YAML 的共用聚类参数，两个分支显式配置的值优先。
+        ClusterConfig defaults;
+        defaults.grid_size = declare_parameter<double>("extraction.grid_size", voxel_size);
+        defaults.min_grid_points = declare_parameter<int>("extraction.min_grid_points", defaults.min_grid_points);
+        defaults.min_grid_nums = declare_parameter<int>("extraction.min_grid_nums", defaults.min_grid_nums);
+        vehicle_cluster_ = readClusterConfig("extraction.vehicle_cluster", defaults);
+        block_cluster_ = readClusterConfig("extraction.block_cluster", defaults);
 
         // 初始化地图
         prior_map_stage_.loadPriorMap(prior_map_path_);
 
         // 先验地图只建一次体素索引,后续所有点云帧共用。
-        extractor_ = std::make_unique<cloudExtraction>(
-            prior_map_stage_.getPriorMap(), config);
+        extractor_ = std::make_unique<cloudExtraction>( prior_map_stage_.getPriorMap(), voxel_size);
         display_.publishPrior(*prior_map_stage_.getPriorMap());
-        RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，聚类栅格 %.3f m",
-            is_red_ ? "红方" : "蓝方", config.voxel_size, config.grid_size);
+        RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，车辆栅格 %.3f m，块栅格 %.3f m",
+            is_red_ ? "红方" : "蓝方", voxel_size, vehicle_cluster_.grid_size, block_cluster_.grid_size);
 
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         body_transform_ = std::make_unique<BodyCloudTransform>(*this,
@@ -92,14 +101,19 @@ public:
         publisher_ = this->create_publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>(
             "/tracked_vehicles", 
             10  // 队列深度 发数据,但订阅者处理得太慢,来不及接收,ROS 2 会在内存中开辟一个缓冲区,最多10条消息
-        );   
+        );
+        transfer_pub_ = create_publisher<TransferMsg>("/transfer_zone", 1);
     }
 
 private:
+    using TransferMsg = vehicle_tracking_interfaces::msg::TransferZone;
+    rclcpp::Publisher<TransferMsg>::SharedPtr transfer_pub_;
     ExtractionDisplay display_;
     VehicleTracker tracker_;
     const bool is_red_;
     const FieldRegions field_;
+    const BlockDetector block_detector_;
+    ClusterConfig vehicle_cluster_, block_cluster_;
     std::optional<rclcpp::Time> last_node_time_;
     rclcpp::Publisher<vehicle_tracking_interfaces::msg::TrackedVehicles>::SharedPtr publisher_;
     rclcpp::TimerBase::SharedPtr timer_;
@@ -152,14 +166,22 @@ private:
         return rect;
     }
 
-    // 读取和加载提取器的配置
-    ExtractionConfig readExtractionConfig() {
-        ExtractionConfig config;
-        config.voxel_size = declare_parameter<double>("extraction.voxel_size");
-        // 兼容旧配置，未指定聚类栅格尺寸时沿用体素尺寸。
-        config.grid_size = declare_parameter<double>("extraction.grid_size", config.voxel_size);
-        config.min_grid_points = declare_parameter<int>("extraction.min_grid_points", config.min_grid_points);
-        config.min_grid_nums = declare_parameter<int>("extraction.min_grid_nums", config.min_grid_nums);
+    // 按分支名读取栅格及连通域参数，启动时检查参数是否合法。
+    ClusterConfig readClusterConfig(const std::string& prefix, ClusterConfig config) {
+        config.grid_size = declare_parameter<double>(prefix + ".grid_size", config.grid_size);
+        config.min_grid_points = declare_parameter<int>(prefix + ".min_grid_points", config.min_grid_points);
+        config.min_grid_nums = declare_parameter<int>(prefix + ".min_grid_nums", config.min_grid_nums);
+        config.validate();
+        return config;
+    }
+
+    // 读取块高度门限和台面可见性参数，单位为米和比例。
+    BlockDetectorConfig readBlockConfig() {
+        BlockDetectorConfig config;
+        config.min_height = declare_parameter<double>("block_detector.min_height", config.min_height);
+        config.surface_tolerance = declare_parameter<double>("block_detector.surface_tolerance", config.surface_tolerance);
+        config.surface_grid_size = declare_parameter<double>("block_detector.surface_grid_size", config.surface_grid_size);
+        config.min_visible_ratio = declare_parameter<double>("block_detector.min_visible_ratio", config.min_visible_ratio);
         return config;
     }
 
@@ -195,25 +217,51 @@ private:
         CloudT background;
         const bool show_background = display_.showBackground();
         const auto diff_cloud = extractor_->bgDiff(cloud_ptr, show_background ? &background : nullptr);
-        const auto roi = field_.roiProcess(*diff_cloud);
-        auto clusters = extractor_->clustering(roi.vehicles, field_.bounds());
+        const auto roi = field_.roiProcess(*diff_cloud, block_detector_.minPointZ());
+        auto clusters = extractor_->clustering(roi.vehicles, field_.bounds(), vehicle_cluster_);
         field_.setClusterId(clusters);
         // 更新使用帧尾采样时间而非回调到达时间；空帧也要驱动所有已初始化目标预测。
         trackingNow();
         tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds());
+        // 每个成功转换的点云帧只发布一次传递区状态，沿用 map 系帧尾时间戳。
+        const auto blocks = extractor_->clustering(roi.transfer, field_.ownTransfer(), block_cluster_);
+        const auto result = block_detector_.detect(*cloud_ptr, blocks);
+        publishTransfer(map_header, result);
         display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters);
-
-        // 己方传递区只做单帧观测。相邻块可能连成一个簇，未检出也不能直接断定为空。
-        const auto blocks = extractor_->clustering(roi.transfer, field_.ownTransfer());
-        std::ostringstream positions;
-        positions << std::fixed << std::setprecision(2);
-        for (const auto& block : blocks) {
-            positions << " (" << block.mean_x << ", " << block.mean_y << ", z_max=" << block.z_max << ")";
-        }
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-            "当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,块候选 %zu%s",
+            "当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,%s",
             cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),
-            roi.transfer->size(), blocks.size(), positions.str().c_str());
+            roi.transfer->size(), describeTransfer(result.state, blocks).c_str());
+    }
+
+    // 仅在节流日志输出时拼接候选簇坐标和最高点，便于现场核对高度门限。
+    static std::string describeTransfer(BlockState state, const std::vector<Cluster>& blocks) {
+        if (state == BlockState::UNKNOWN) return "UNKNOWN";
+        if (state == BlockState::EMPTY) return "EMPTY";
+        std::ostringstream text;
+        text << "OCCUPIED,块候选簇 " << blocks.size() << std::fixed << std::setprecision(2);
+        for (const auto& block : blocks) {
+            text << " (" << block.mean_x << ", " << block.mean_y << ", z_max=" << block.z_max << ")";
+        }
+        return text.str();
+    }
+
+    // 将单帧状态和各簇的平面观测位置转为独立消息，空区和未知都不填占位坐标。
+    void publishTransfer(const std_msgs::msg::Header& header, const BlockResult& result) {
+        TransferMsg msg;
+        msg.header = header;
+        switch (result.state) {
+            case BlockState::UNKNOWN: msg.state = TransferMsg::UNKNOWN; break;
+            case BlockState::EMPTY: msg.state = TransferMsg::EMPTY; break;
+            case BlockState::OCCUPIED: msg.state = TransferMsg::OCCUPIED; break;
+        }
+        msg.positions.reserve(result.positions.size());
+        for (const auto& pos : result.positions) {
+            auto& point = msg.positions.emplace_back();
+            point.x = pos.x;
+            point.y = pos.y;
+        }
+        transfer_pub_->publish(msg);
     }
 
     void timerCallback() {

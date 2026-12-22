@@ -29,12 +29,14 @@ struct Rect{
 
 };
 
-// 将这个类的固定配置封装起来 以便调用和初始化
-struct ExtractionConfig {
-    double voxel_size{}; // 三维背景差分体素边长，单位 m
+// 车辆和块共用聚类实现，每次调用传入各自的栅格和密度参数。
+struct ClusterConfig {
     double grid_size{};  // 二维聚类栅格边长，单位 m
     int min_grid_points = 5;
     int min_grid_nums = 3;
+
+    // 非法栅格尺寸或密度门限会抛出异常。
+    void validate() const;
 };
 
 // 一个栅格
@@ -55,16 +57,17 @@ struct GridCell {
 class cloudExtraction {
 public:
     // 根据先验点云和算法参数创建可重复使用的体素索引。
-    cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, const ExtractionConfig& config);
+    cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size);
 
     // 返回未命中先验体素的有限点，background 可选接收被剔除的背景点。
     CloudT::Ptr bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background = nullptr) const;
 
     // 在给定矩形内对单帧点云做八邻域聚类，返回各簇及其在输入中的点索引。
-    std::vector<Cluster> clustering(const CloudT::Ptr& input, const Rect& bounds) const;
+    std::vector<Cluster> clustering(const CloudT::Ptr& input, const Rect& bounds,
+                                    const ClusterConfig& config) const;
 
 private:
-    const ExtractionConfig config_;
+    const double voxel_size_;
     std::unordered_set<int64_t> prior_voxels_set_;
 
     // 将先验地图的有限点写入体素集合。

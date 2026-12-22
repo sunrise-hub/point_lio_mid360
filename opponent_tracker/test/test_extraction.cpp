@@ -3,12 +3,8 @@
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
 namespace {
-ExtractionConfig makeConfig() {
-    ExtractionConfig config;
-    config.voxel_size = 0.05;
-    config.grid_size = 0.05;
-    return config;
-}
+const ClusterConfig cluster_config{0.05, 5, 3};
+constexpr float block_min_z = 0.65f;
 
 FieldConfig makeFieldConfig() {
     FieldConfig config;
@@ -34,7 +30,7 @@ CloudT::Ptr makeMap() {
 TEST(Extraction, PartitionsCurrentPointsByPriorVoxelWithoutUpdatingThePrior) {
     auto prior = std::make_shared<CloudT>();
     prior->push_back(pcl::PointXYZI(-4.02f, -5.02f, 0.0f, 1));
-    cloudExtraction extractor(prior, makeConfig());
+    cloudExtraction extractor(prior, 0.05);
     auto frame = std::make_shared<CloudT>();
     frame->push_back(pcl::PointXYZI(-4.02f, -5.02f, 0.01f, 2));
     frame->push_back(pcl::PointXYZI(-4.02f, -5.02f, 0.20f, 3));
@@ -58,14 +54,12 @@ TEST(Extraction, ChangingVoxelSizeDoesNotChangeClusteringGrid) {
     for (int i = 0; i < 15; ++i) {
         frame->push_back(pcl::PointXYZI(-4.08f + (i / 5) * 0.05f, -5.02f, 0.2f + (i % 5) * 0.01f, 0));
     }
-    auto config = makeConfig();
     for (double size : {0.05, 0.02}) {
-        config.voxel_size = size;
-        cloudExtraction extractor(prior, config);
+        cloudExtraction extractor(prior, size);
         FieldRegions field(makeFieldConfig(), false);
         const auto diff = extractor.bgDiff(frame);
         EXPECT_EQ(diff->size(), size == 0.05 ? 15u : 16u);
-        const auto clusters = extractor.clustering(field.roiProcess(*diff).vehicles, field.bounds());
+        const auto clusters = extractor.clustering(field.roiProcess(*diff, block_min_z).vehicles, field.bounds(), cluster_config);
         ASSERT_EQ(clusters.size(), 1u);
         EXPECT_EQ(clusters.front().grid_count, 3);
         EXPECT_EQ(clusters.front().point_indices.size(), 15u);
@@ -73,7 +67,7 @@ TEST(Extraction, ChangingVoxelSizeDoesNotChangeClusteringGrid) {
 }
 
 TEST(Extraction, ExcludesBothTransferZonesFromVehiclesAndKeepsOnlyOurSide) {
-    cloudExtraction extractor(makeMap(), makeConfig());
+    cloudExtraction extractor(makeMap(), 0.05);
     auto frame = makeMap();
     frame->header.frame_id = "map";
     frame->push_back(pcl::PointXYZI(4.5f, 3.5f, 1, 0));
@@ -88,7 +82,7 @@ TEST(Extraction, ExcludesBothTransferZonesFromVehiclesAndKeepsOnlyOurSide) {
     diff->push_back(pcl::PointXYZI(-1.3f, 2.99f, 1, 0));
     for (bool red : {true, false}) {
         FieldRegions field(makeFieldConfig(), red);
-        const auto roi = field.roiProcess(*diff);
+        const auto roi = field.roiProcess(*diff, block_min_z);
         ASSERT_EQ(roi.vehicles->size(), 1u);
         ASSERT_EQ(roi.transfer->size(), 1u);
         EXPECT_EQ(roi.vehicles->header.frame_id, "map");
@@ -99,7 +93,7 @@ TEST(Extraction, ExcludesBothTransferZonesFromVehiclesAndKeepsOnlyOurSide) {
 }
 
 TEST(Extraction, TransferClustersUseLocalIndicesAndIncludeEdgesWithoutFrameHistory) {
-    cloudExtraction extractor(makeMap(), makeConfig());
+    cloudExtraction extractor(makeMap(), 0.05);
     for (bool red : {true, false}) {
         FieldRegions field(makeFieldConfig(), red);
         CloudT frame;
@@ -108,9 +102,9 @@ TEST(Extraction, TransferClustersUseLocalIndicesAndIncludeEdgesWithoutFrameHisto
             frame.push_back(pcl::PointXYZI(zone.min_x + 0.025f + (i / 5) * 0.05f, zone.min_y, 0.80f, 0));
             frame.push_back(pcl::PointXYZI(zone.max_x, zone.max_y - 0.025f - (i / 5) * 0.05f, 0.95f, 0));
         }
-        const auto roi = field.roiProcess(frame);
+        const auto roi = field.roiProcess(frame, block_min_z);
         ASSERT_TRUE(roi.vehicles->empty());
-        const auto blocks = extractor.clustering(roi.transfer, zone);
+        const auto blocks = extractor.clustering(roi.transfer, zone, cluster_config);
         ASSERT_EQ(blocks.size(), 2u);
         EXPECT_NEAR(blocks[0].mean_x, zone.min_x + 0.075f, 1e-5);
         EXPECT_NEAR(blocks[1].mean_x, zone.max_x, 1e-5);
@@ -120,7 +114,7 @@ TEST(Extraction, TransferClustersUseLocalIndicesAndIncludeEdgesWithoutFrameHisto
             for (int i : block.point_indices) EXPECT_FLOAT_EQ(roi.transfer->at(i).z, block.z_max);
         }
         frame.clear();
-        EXPECT_TRUE(extractor.clustering(field.roiProcess(frame).transfer, zone).empty());
+        EXPECT_TRUE(extractor.clustering(field.roiProcess(frame, block_min_z).transfer, zone, cluster_config).empty());
     }
 }
 
@@ -141,16 +135,16 @@ TEST(Extraction, SwapsGroundIdsOnlyAndKeepsL1Priority) {
 }
 
 TEST(Extraction, RequiresEnoughDenseConnectedCells) {
-    cloudExtraction extractor(makeMap(), makeConfig());
+    cloudExtraction extractor(makeMap(), 0.05);
     auto points = std::make_shared<CloudT>();
     for (int i = 0; i < 15; ++i) {
         points->push_back(pcl::PointXYZI(4.02f + (i / 5) * 0.05f, 2, 1, 0));
     }
-    auto clusters = extractor.clustering(points, makeFieldConfig().bounds);
+    auto clusters = extractor.clustering(points, makeFieldConfig().bounds, cluster_config);
     ASSERT_EQ(clusters.size(), 1u);
     EXPECT_EQ(clusters[0].grid_count, 3);
     EXPECT_NEAR(clusters[0].mean_x, 4.07, 1e-5);
     points->points.pop_back();
-    EXPECT_TRUE(extractor.clustering(points, makeFieldConfig().bounds).empty());
+    EXPECT_TRUE(extractor.clustering(points, makeFieldConfig().bounds, cluster_config).empty());
 }
 }  // namespace
