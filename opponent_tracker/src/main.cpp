@@ -58,11 +58,12 @@
 #include "fieldRegions.hpp"
 #include "vehicleTracker.hpp"
 #include "extractionDisplay.hpp"
+#include "pipelineDebug.hpp"
 
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
-        display_(*this), tracker_(readTrackerConfig()),
+        debug_(*this), tracker_(readTrackerConfig()),
         is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_),
         block_detector_(field_.ownTransfer(), field_.transferSurfaceZ(), readBlockConfig()) {
         //声明参数并存到成员
@@ -85,13 +86,17 @@ public:
 
         // 先验地图只建一次体素索引,后续所有点云帧共用。
         extractor_ = std::make_unique<cloudExtraction>( prior_map_stage_.getPriorMap(), voxel_size);
-        display_.publishPrior(*prior_map_stage_.getPriorMap());
+        if (debug_.rviz) {
+            display_.emplace(*this);
+            display_->publishPrior(*prior_map_stage_.getPriorMap());
+        }
         RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，车辆栅格 %.3f m，块栅格 %.3f m",
             is_red_ ? "红方" : "蓝方", voxel_size, vehicle_cluster_.grid_size, block_cluster_.grid_size);
 
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         body_transform_ = std::make_unique<BodyCloudTransform>(*this,
-            std::bind(&VehicleTrackingNode::processMapCloud, this, std::placeholders::_1, std::placeholders::_2));
+            std::bind(&VehicleTrackingNode::processMapCloud, this, std::placeholders::_1,
+                      std::placeholders::_2, std::placeholders::_3));
         // 创建timer
         timer_ = this->create_wall_timer(
             std::chrono::duration<double>(1.0/publish_hz_),
@@ -108,7 +113,8 @@ public:
 private:
     using TransferMsg = vehicle_tracking_interfaces::msg::TransferZone;
     rclcpp::Publisher<TransferMsg>::SharedPtr transfer_pub_;
-    ExtractionDisplay display_;
+    PipelineDebug debug_;
+    std::optional<ExtractionDisplay> display_;
     VehicleTracker tracker_;
     const bool is_red_;
     const FieldRegions field_;
@@ -212,26 +218,46 @@ private:
         return config;
     }
 
-    void processMapCloud(const std_msgs::msg::Header& map_header, const CloudT::Ptr& cloud_ptr) {
+    void processMapCloud(const std_msgs::msg::Header& map_header, const CloudT::Ptr& cloud_ptr,
+                         PipelineDebug::Clock::time_point transform_start) {
+        debug_.beginFrame(transform_start);
         // 每帧只差分一次。车辆和传递区的簇索引分别对应各自的 ROI 点云。
         CloudT background;
-        const bool show_background = display_.showBackground();
+        const bool show_background = display_ && display_->showBackground();
         const auto diff_cloud = extractor_->bgDiff(cloud_ptr, show_background ? &background : nullptr);
+        debug_.mark(PipelineDebug::Diff);
         const auto roi = field_.roiProcess(*diff_cloud, block_detector_.minPointZ());
+        debug_.mark(PipelineDebug::Roi);
         auto clusters = extractor_->clustering(roi.vehicles, field_.bounds(), vehicle_cluster_);
         field_.setClusterId(clusters);
+        debug_.mark(PipelineDebug::VehicleCluster);
         // 更新使用帧尾采样时间而非回调到达时间；空帧也要驱动所有已初始化目标预测。
         trackingNow();
-        tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds());
+        TrackerDebug info;
+        tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds(), debug_.tracker ? &info : nullptr);
+        debug_.mark(PipelineDebug::Tracking);
         // 每个成功转换的点云帧只发布一次传递区状态，沿用 map 系帧尾时间戳。
         const auto blocks = extractor_->clustering(roi.transfer, field_.ownTransfer(), block_cluster_);
-        const auto result = block_detector_.detect(*cloud_ptr, blocks);
+        debug_.mark(PipelineDebug::BlockCluster);
+        SurfaceCoverage coverage;
+        const auto result = block_detector_.detect(*cloud_ptr, blocks, debug_.transfer ? &coverage : nullptr);
+        debug_.mark(PipelineDebug::Detection);
         publishTransfer(map_header, result);
-        display_.publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters);
-        RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+        if (display_) {
+            display_->publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters);
+            if (debug_.transfer) {
+                display_->publishTransfer(map_header, field_, *roi.transfer, blocks, result.state, coverage);
+            }
+        }
+        if (!debug_.finishFrame(info)) return;
+        RCLCPP_INFO(get_logger(),
             "当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,%s",
             cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),
             roi.transfer->size(), describeTransfer(result.state, blocks).c_str());
+        if (debug_.transfer) {
+            RCLCPP_INFO(get_logger(), "台面覆盖率 %d/%d (%.1f%%)，无簇判空门限 %.1f%%",
+                        coverage.visible, coverage.total, 100 * coverage.ratio(), 100 * coverage.threshold);
+        }
     }
 
     // 仅在节流日志输出时拼接候选簇坐标和最高点，便于现场核对高度门限。
@@ -279,7 +305,7 @@ private:
         }
         // 无有效目标时也发布空数组，避免下游继续使用上一次的位置。
         publisher_->publish(msg);
-        display_.publishTracks(msg);
+        if (display_) display_->publishTracks(msg);
     }
 };
 

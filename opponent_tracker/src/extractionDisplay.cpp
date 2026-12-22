@@ -1,6 +1,8 @@
 #include "extractionDisplay.hpp"
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <pcl_conversions/pcl_conversions.h>
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
@@ -38,6 +40,8 @@ ExtractionDisplay::ExtractionDisplay(rclcpp::Node& node) {
     roi_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/roi", qos);
     clusters_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/clusters", qos);
     tracks_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/tracks", qos);
+    transfer_roi_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/transfer_roi", qos);
+    transfer_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/transfer", qos);
 }
 
 void ExtractionDisplay::publishTracks(const vehicle_tracking_interfaces::msg::TrackedVehicles& tracks) {
@@ -90,23 +94,18 @@ bool ExtractionDisplay::showBackground() const {
     return background_pub_->get_subscription_count() != 0;
 }
 
-void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const CloudT& current,
-                                const CloudT& diff, const CloudT& background,
-                                const CloudT& roi, const std::vector<Cluster>& clusters) {
-    publishCloud(current_pub_, header, current);
-    publishCloud(background_pub_, header, background);
-    publishCloud(diff_pub_, header, diff);
-    publishCloud(roi_pub_, header, roi);
-    if (clusters_pub_->get_subscription_count() == 0) return;
-
+namespace {
+// 两条分支共用簇着色和清理逻辑，索引和上一帧簇数始终取自各自的分支。
+void appendClusters(MarkerArray& output, const std_msgs::msg::Header& header, const CloudT& roi,
+                    const std::vector<Cluster>& clusters, std::size_t& previous_count, bool transfer) {
     // 按本帧簇序号分色。同一车辆 ID 可能有多个候选，不能用车辆 ID 作为 Marker ID。
     static constexpr float palette[][3] = {
         {1.0f, 0.62f, 0.12f}, {0.45f, 1.0f, 0.35f}, {1.0f, 0.35f, 0.66f},
         {0.68f, 0.52f, 1.0f}, {1.0f, 0.91f, 0.24f}, {0.24f, 1.0f, 0.78f}
     };
-    MarkerArray output;
-    output.markers.reserve(2 * std::max(previous_count_, clusters.size()));
-    for (std::size_t i = 0; i < std::max(previous_count_, clusters.size()); ++i) {
+    const auto count = std::max(previous_count, clusters.size());
+    output.markers.reserve(output.markers.size() + (transfer ? 3 : 2) * count);
+    for (std::size_t i = 0; i < count; ++i) {
         Marker points;
         points.header = header;
         points.id = static_cast<int>(i);
@@ -127,7 +126,7 @@ void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const Cloud
             points.color.g = rgb[1];
             points.color.b = rgb[2];
             points.color.a = 1.0f;
-            points.scale.x = points.scale.y = 0.075;
+            points.scale.x = points.scale.y = transfer ? 0.035 : 0.075;
             points.points.reserve(cluster.point_indices.size());
             for (int index : cluster.point_indices) {
                 const auto& p = roi[index];  // 聚类索引对应 ROI 点云
@@ -142,12 +141,92 @@ void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const Cloud
             label.pose.position.x = cluster.mean_x;
             label.pose.position.y = cluster.mean_y;
             label.pose.position.z = cluster.z_max + 0.22;
-            label.text = "#" + std::to_string(i) + " " + candidateName(cluster.id) +
-                         " (" + std::to_string(cluster.point_indices.size()) + ")";
+            if (transfer) {
+                label.scale.z = 0.09;
+                std::ostringstream text;
+                text << std::fixed << std::setprecision(2) << "(" << cluster.mean_x << ", " << cluster.mean_y << ")";
+                label.text = text.str();
+            } else {
+                label.text = "#" + std::to_string(i) + " " + candidateName(cluster.id) +
+                             " (" + std::to_string(cluster.point_indices.size()) + ")";
+            }
+        }
+        if (transfer) {
+            // 只估计 XY，圆点放在簇顶上方方便观察。簇消失时继承标签的 DELETE。
+            Marker dot = label;
+            dot.ns = "positions";
+            dot.type = Marker::SPHERE;
+            dot.text.clear();
+            dot.scale.x = dot.scale.y = dot.scale.z = 0.085;
+            dot.pose.position.z -= 0.14;
+            output.markers.push_back(std::move(dot));
         }
         output.markers.push_back(std::move(points));
         output.markers.push_back(std::move(label));
     }
-    previous_count_ = clusters.size();
+    previous_count = clusters.size();
+}
+}  // namespace
+
+void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const CloudT& current,
+                                const CloudT& diff, const CloudT& background,
+                                const CloudT& roi, const std::vector<Cluster>& clusters) {
+    publishCloud(current_pub_, header, current);
+    publishCloud(background_pub_, header, background);
+    publishCloud(diff_pub_, header, diff);
+    publishCloud(roi_pub_, header, roi);
+    if (clusters_pub_->get_subscription_count() == 0) return;
+    MarkerArray output;
+    appendClusters(output, header, roi, clusters, previous_count_, false);
     clusters_pub_->publish(output);
+}
+
+void ExtractionDisplay::publishTransfer(const std_msgs::msg::Header& header, const FieldRegions& field,
+                                        const CloudT& roi, const std::vector<Cluster>& clusters,
+                                        BlockState state, const SurfaceCoverage& coverage) {
+    publishCloud(transfer_roi_pub_, header, roi);
+    if (transfer_pub_->get_subscription_count() == 0) return;
+    MarkerArray output;
+    const auto& zone = field.ownTransfer();
+    Marker outline;
+    outline.header = header;
+    outline.ns = "surface";
+    outline.type = Marker::LINE_STRIP;
+    outline.pose.orientation.w = 1;
+    outline.lifetime = rclcpp::Duration::from_seconds(0.5);
+    outline.scale.x = 0.025;
+    outline.color.a = 1;
+    outline.color.r = state == BlockState::EMPTY ? 0.1f : 1.0f;
+    outline.color.g = state == BlockState::OCCUPIED ? 0.25f : 0.95f;
+    outline.color.b = 0.15f;
+    const auto corner = [&](double x, double y) {
+        auto& p = outline.points.emplace_back();
+        p.x = x;
+        p.y = y;
+        p.z = field.transferSurfaceZ();
+    };
+    corner(zone.min_x, zone.min_y);
+    corner(zone.max_x, zone.min_y);
+    corner(zone.max_x, zone.max_y);
+    corner(zone.min_x, zone.max_y);
+    corner(zone.min_x, zone.min_y);
+    Marker label;
+    label.header = header;
+    label.ns = "state";
+    label.type = Marker::TEXT_VIEW_FACING;
+    label.pose.orientation.w = 1;
+    label.lifetime = outline.lifetime;
+    label.color = outline.color;
+    label.scale.z = 0.12;
+    label.pose.position.x = (zone.min_x + zone.max_x) / 2;
+    label.pose.position.y = zone.max_y + 0.18;
+    label.pose.position.z = field.transferSurfaceZ() + 0.12;
+    std::ostringstream text;
+    text << (state == BlockState::OCCUPIED ? "OCCUPIED" : state == BlockState::EMPTY ? "EMPTY" : "UNKNOWN")
+         << "  surface " << std::fixed << std::setprecision(1) << coverage.ratio() * 100 << "%";
+    label.text = text.str();
+    output.markers.push_back(std::move(outline));
+    output.markers.push_back(std::move(label));
+    appendClusters(output, header, roi, clusters, previous_transfer_count_, true);
+    transfer_pub_->publish(output);
 }

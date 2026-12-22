@@ -17,7 +17,9 @@
 // 转换后的点云交给 main.cpp 的 processMapCloud() 做背景差分、ROI 过滤和聚类。
 class BodyCloudTransform {
 public:
-    using MapCallback = std::function<void(const std_msgs::msg::Header&, const CloudT::Ptr&)>;
+    // 最后一个参数仅用于统计耗时，点云帧尾时间仍以 header 为准。
+    using MapCallback = std::function<void(const std_msgs::msg::Header&, const CloudT::Ptr&,
+                                           std::chrono::steady_clock::time_point)>;
 
     // 用 ROS 节点初始化订阅和 TF 监听，并注册接收 map 系点云的回调。
     BodyCloudTransform(rclcpp::Node& node, MapCallback on_map_cloud);

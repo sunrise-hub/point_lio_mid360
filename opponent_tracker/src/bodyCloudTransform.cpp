@@ -114,6 +114,7 @@ void BodyCloudTransform::processPending() {
 
         const auto msg = frame.msg;
         pending_.pop_front();
+        const auto transform_start = std::chrono::steady_clock::now();  // 排除等待里程计、TF 的时间
         auto cloud = std::make_shared<CloudT>();
         if (undistorter_) {
             // 不能提前转成 PointXYZI，否则会丢失 curvature 中的逐点时间。
@@ -137,6 +138,6 @@ void BodyCloudTransform::processPending() {
         }
         auto header = msg->header;
         header.frame_id = cloud->header.frame_id = "map";
-        on_map_cloud_(header, cloud);
+        on_map_cloud_(header, cloud, transform_start);
     }
 }

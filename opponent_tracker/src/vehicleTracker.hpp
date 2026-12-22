@@ -30,6 +30,25 @@ struct TrackedTarget {
     double age_since_update;
 };
 
+// 单帧诊断与轨迹分开保存。初始化使用米制门限，已建立轨迹才计算马氏距离平方。
+enum class TrackStep {
+    Ignored, Waiting, First, InitTimeout, InitTooFar, Initialized,
+    NoCandidate, PredictionFailed, InvalidDistance, Gated, UpdateFailed, Updated
+};
+
+struct TrackDebug {
+    TrackStep step = TrackStep::Ignored;
+    std::size_t candidates = 0, invalid = 0, passed = 0, missed = 0;
+    std::optional<double> min_d2;
+    bool reset = false;
+};
+
+struct TrackerDebug {
+    std::array<TrackDebug, 3> tracks{};
+    double gate_d2 = 0;
+    std::size_t unclassified = 0;
+};
+
 struct TrackerConfig {
     double tentative_gate_m = 0.50;         // 两次观测允许的最大位移 (m)
     double tentative_timeout_s = 0.50;      // 两次观测的最大时间间隔，允许中间漏检 (s)
@@ -51,7 +70,8 @@ public:
     explicit VehicleTracker(TrackerConfig config = {});
 
     // 输入一帧候选（可以为空）及帧尾时间，更新轨迹；忽略重复或乱序帧。
-    void update(const std::vector<Cluster>& clusters, double pointcloud_time_s);
+    // 可选 debug 输出本帧各 ID 的处理结果，复用实际关联时算出的距离。
+    void update(const std::vector<Cluster>& clusters, double pointcloud_time_s, TrackerDebug* debug = nullptr);
 
     // 返回查询时刻仍有效的目标及距上次观测的时间，未初始化或过期的目标不输出。
     std::vector<TrackedTarget> snapshot(double time_s) const;
@@ -61,13 +81,14 @@ public:
 
 private:
     // 输入同一 ID 的候选和帧尾时间，暂存第一次观测或用匹配的第二次观测初始化。
-    void initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s);
+    TrackStep initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s);
 
     // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
     const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
 
-    // 用已预测的滤波器筛选本帧同 ID 候选，仅用最优候选更新一次，成功返回 true。
-    bool associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates) const;
+    // 用已预测的滤波器筛选同 ID 候选，仅用最优候选更新一次，返回更新结果或失败原因。
+    TrackStep associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates,
+                                 TrackDebug* debug) const;
 
     // 判断轨迹在给定时刻是否超出允许的无观测时间，包括点云完全中断的情况。
     bool expired(const Tracker& track, double time_s) const;

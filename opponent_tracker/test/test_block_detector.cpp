@@ -36,6 +36,27 @@ TEST(BlockDetector, RequiresDistinctVisibleCellsInOurZoneAndResetsEachFrame) {
     }
 }
 
+TEST(BlockDetector, DebugCountsEntireSurfaceWithoutChangingDecision) {
+    BlockDetector detector(blue, 0.6, {});
+    SurfaceCoverage coverage;
+    for (int cells : {87, 100, 59, 60, 0}) {
+        auto points = surface(blue, cells);
+        points += surface(blue, cells);
+        points += surface(red, 100);
+        for (int count : {0, 1}) {
+            const std::vector<Cluster> clusters(count);
+            const auto normal = detector.detect(points, clusters);
+            const auto result = detector.detect(points, clusters, &coverage);
+            EXPECT_EQ(result.state, normal.state);
+            EXPECT_EQ(result.positions.size(), normal.positions.size());
+            EXPECT_EQ(coverage.visible, cells);
+            EXPECT_EQ(coverage.total, 100);
+            EXPECT_DOUBLE_EQ(coverage.ratio(), cells / 100.0);
+            EXPECT_DOUBLE_EQ(coverage.threshold, 0.60);
+        }
+    }
+}
+
 TEST(BlockDetector, ReportsObservedMeansEvenWhenSurfaceIsVisible) {
     BlockDetector detector(blue, 0.6, {});
     std::vector<Cluster> clusters(2);

@@ -5,6 +5,15 @@ vehicle_tracker_node:
     isRed: false  # 赛前设置己方阵营，红方 true，蓝方 false。启动参数可覆盖。
     publish_hz: 40.0
 
+    # 启动时读取。只影响调试显示和日志，决策话题始终发布。
+    debug:
+      enabled: true  # 总开关，含原有的点云摘要和 RViz 显示
+      rviz: true  # 允许发布可视化话题，启动 RViz 窗口另用 rviz:=true
+      tracker: true  # 各 ID 关联结果，状态变化时立即打印
+      transfer: true  # 传递区可视化和完整台面覆盖率，开启后有簇也会扫描原始点云
+      timing: true  # 分阶段平均耗时和整帧峰值，单位 ms
+      log_interval_ms: 1000  # 周期摘要间隔，调成 1 可逐帧查看
+
     tracker:
       tentative_gate_m: 0.50  # 初始化两次观测的最大位移 (m)  这个可能要再考量一下  其实这样子有一个问题啊 如果是固定不东的东西被识别成簇了 那它很容易通过初始化啊 
       tentative_timeout_s: 0.50  # 两次观测允许的时间间隔 (s)，中间允许漏检   这个也可以考虑

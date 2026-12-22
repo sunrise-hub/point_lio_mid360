@@ -35,6 +35,47 @@ TEST(VehicleTracker, AllIdsCanInitializeWithoutL1AndMissingFrameIsAllowed) {
     }
 }
 
+TEST(VehicleTracker, DebugExplainsInitializationAndRejectionWithoutChangingTrack) {
+    VehicleTracker tracker, reference;
+    TrackerDebug debug;
+    const auto& self = debug.tracks[0];
+    const auto frame = [&](double time, const std::vector<Cluster>& clusters, TrackStep expected) {
+        tracker.update(clusters, time, &debug);
+        reference.update(clusters, time);
+        EXPECT_EQ(self.step, expected);
+        const auto actual = tracker.snapshot(time);
+        const auto normal = reference.snapshot(time);
+        ASSERT_EQ(actual.size(), normal.size());
+        if (!normal.empty()) {
+            EXPECT_DOUBLE_EQ(actual.front().x, normal.front().x);
+            EXPECT_DOUBLE_EQ(actual.front().age_since_update, normal.front().age_since_update);
+        }
+    };
+    frame(1.0, {observation(1)}, TrackStep::First);
+    frame(1.6, {observation(1)}, TrackStep::InitTimeout);
+    frame(1.7, {observation(0)}, TrackStep::InitTooFar);
+    frame(1.8, {observation(0)}, TrackStep::Initialized);
+    frame(1.9, {observation(6), observation(4)}, TrackStep::Gated);
+    ASSERT_TRUE(self.min_d2);
+    EXPECT_GT(*self.min_d2, debug.gate_d2);
+    EXPECT_EQ(self.candidates, 2u);
+    EXPECT_EQ(self.passed, 0u);
+    EXPECT_EQ(self.missed, 1u);
+    frame(2.0, {observation(0, -1), observation(0, 0, -1)}, TrackStep::NoCandidate);
+    EXPECT_EQ(debug.unclassified, 1u);
+    EXPECT_EQ(self.invalid, 1u);
+    EXPECT_FALSE(self.min_d2);
+    frame(2.1, {observation(0), observation(10)}, TrackStep::Updated);
+    ASSERT_TRUE(self.min_d2);
+    EXPECT_DOUBLE_EQ(*self.min_d2, 0.0);
+    EXPECT_EQ(self.passed, 1u);
+    EXPECT_EQ(self.missed, 0u);
+    frame(2.1, {}, TrackStep::Ignored);
+    EXPECT_FALSE(self.min_d2);
+    frame(5.2, {}, TrackStep::Waiting);
+    EXPECT_TRUE(self.reset);
+}
+
 TEST(VehicleTracker, ConfirmationMustMatchSpaceAndTime) {
     VehicleTracker tracker;
     tracker.update({observation(0)}, 1);

@@ -33,6 +33,7 @@ add_executable(opponent_tracker
       src/motionUndistorter.cpp
       src/priorMap.cpp
       src/extractionDisplay.cpp
+      src/pipelineDebug.cpp
 )
 target_compile_features(opponent_tracker PRIVATE cxx_std_17)
 target_link_libraries(opponent_tracker tracking_core extraction_core)

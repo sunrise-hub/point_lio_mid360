@@ -11,6 +11,13 @@ struct BlockDetectorConfig {
 
 enum class BlockState { UNKNOWN, EMPTY, OCCUPIED };
 
+// 仅供现场调试，分子是本帧看到台面的不同格数，同格重复回波只算一次。
+struct SurfaceCoverage {
+    int visible = 0, total = 0;
+    double threshold = 0;
+    double ratio() const { return total ? static_cast<double>(visible) / total : 0.0; }
+};
+
 struct BlockPosition {
     float x, y;
 };
@@ -31,11 +38,13 @@ public:
     float minPointZ() const { return min_point_z_; }
 
     // 输入当前帧原始 map 点云和己方传递区的候选簇，输出三态和各簇的 XY 均值。
-    BlockResult detect(const CloudT& map_cloud, const std::vector<Cluster>& clusters) const;
+    // 传入 coverage 时额外统计完整台面覆盖率，包括有块的帧。
+    BlockResult detect(const CloudT& map_cloud, const std::vector<Cluster>& clusters,
+                       SurfaceCoverage* coverage = nullptr) const;
 
 private:
     // 只统计本帧命中台面高度的不同栅格，返回覆盖率是否达标。
-    bool isSurfaceVisible(const CloudT& map_cloud) const;
+    bool isSurfaceVisible(const CloudT& map_cloud, SurfaceCoverage* coverage) const;
 
     Rect zone_;
     BlockDetectorConfig config_;

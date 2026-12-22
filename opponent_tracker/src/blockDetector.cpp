@@ -19,11 +19,14 @@ BlockDetector::BlockDetector(Rect zone, double surface_z, BlockDetectorConfig co
     height_ = static_cast<int>(h);
 }
 
-BlockResult BlockDetector::detect(const CloudT& map_cloud, const std::vector<Cluster>& clusters) const {
+BlockResult BlockDetector::detect(const CloudT& map_cloud, const std::vector<Cluster>& clusters,
+                                  SurfaceCoverage* coverage) const {
     BlockResult result;
+    // 调试关闭时有簇便跳过台面检查，无簇时达到阈值就可以结束扫描。
+    const bool visible = (clusters.empty() || coverage) && isSurfaceVisible(map_cloud, coverage);
     if (clusters.empty()) {
         // 台面通常已被背景差分去掉，需要检查原始点云。看不清时不能判空。
-        if (isSurfaceVisible(map_cloud)) result.state = BlockState::EMPTY;
+        if (visible) result.state = BlockState::EMPTY;
         return result;
     }
     result.state = BlockState::OCCUPIED;
@@ -34,7 +37,7 @@ BlockResult BlockDetector::detect(const CloudT& map_cloud, const std::vector<Clu
     return result;
 }
 
-bool BlockDetector::isSurfaceVisible(const CloudT& map_cloud) const {
+bool BlockDetector::isSurfaceVisible(const CloudT& map_cloud, SurfaceCoverage* coverage) const {
     std::vector<bool> seen(width_ * height_, false);
     int visible = 0;
     for (const auto& point : map_cloud) {
@@ -46,7 +49,8 @@ bool BlockDetector::isSurfaceVisible(const CloudT& map_cloud) const {
         if (seen[index]) continue;
         seen[index] = true;
         ++visible;
-        if (static_cast<double>(visible) / seen.size() >= config_.min_visible_ratio) return true;
+        if (!coverage && static_cast<double>(visible) / seen.size() >= config_.min_visible_ratio) return true;
     }
-    return false;
+    if (coverage) *coverage = {visible, width_ * height_, config_.min_visible_ratio};
+    return static_cast<double>(visible) / seen.size() >= config_.min_visible_ratio;
 }
