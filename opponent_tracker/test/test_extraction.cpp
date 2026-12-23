@@ -27,6 +27,54 @@ CloudT::Ptr makeMap() {
     return map;
 }
 
+TEST(Extraction, DisplayHeightWeightsEachPointEquallyAcrossCells) {
+    cloudExtraction extractor(makeMap(), 0.05);
+    auto frame = std::make_shared<CloudT>();
+    for (int i = 0; i < 3; ++i) frame->push_back(pcl::PointXYZI(0.02f, 0.02f, 0.7f, 0));
+    frame->push_back(pcl::PointXYZI(0.07f, 0.02f, 1.1f, 0));
+    const auto clusters = extractor.clustering(frame, Rect(0, 0, 1, 1), ClusterConfig{0.05, 1, 2});
+    ASSERT_EQ(clusters.size(), 1u);
+    EXPECT_NEAR(clusters[0].mean_z, 0.8f, 1e-6);
+}
+
+TEST(Extraction, SelfFilterUsesRawBodyCoordinatesAndPreservesMapPointOrder) {
+    // body 原点在底盘右侧，绕 Z 轴旋转 90 度。帧尾点落在车内，不能提前丢掉时间。
+    Eigen::Isometry3d base_from_body = Eigen::Isometry3d::Identity();
+    base_from_body.linear() << 0, -1, 0, 1, 0, 0, 0, 0, 1;
+    base_from_body.translation().x() = 0.125;
+    pcl::PointCloud<pcl::PointXYZINormal> body;
+    CloudT map;
+    for (float y : {0.0f, -0.126f, -0.125f, 0.376f, 0.25f}) {
+        pcl::PointXYZINormal p;
+        p.x = 0.0f;
+        p.y = y;
+        p.z = 0.1f;
+        p.curvature = 25.0f * body.size();
+        body.push_back(p);
+        map.push_back(pcl::PointXYZI(4, -5, 1, p.curvature));
+    }
+    cloudExtraction::removeSelf(body, map, base_from_body, Rect(-0.25f, -0.25f, 0.25f, 0.25f));
+    ASSERT_EQ(map.size(), 2u);
+    EXPECT_FLOAT_EQ(map[0].intensity, 25.0f);
+    EXPECT_FLOAT_EQ(map[1].intensity, 75.0f);
+    EXPECT_FLOAT_EQ(body.back().curvature, 100.0f);
+    EXPECT_FLOAT_EQ(map[0].x, 4.0f);
+}
+
+TEST(Extraction, SelfFilterHandlesInPlaceCloudAndEmptyResult) {
+    const Rect footprint(-0.25f, -0.25f, 0.25f, 0.25f);
+    const auto identity = Eigen::Isometry3d::Identity();
+    CloudT body;
+    for (float y : {-0.25f, 0.251f, 0.25f, -0.251f}) body.push_back(pcl::PointXYZI(0, y, 0, 1));
+    cloudExtraction::removeSelf(body, body, identity, footprint);
+    ASSERT_EQ(body.size(), 2u);
+    EXPECT_FLOAT_EQ(body[0].y, 0.251f);
+    EXPECT_FLOAT_EQ(body[1].y, -0.251f);
+    cloudExtraction::removeSelf(body, body, identity, Rect(-1, -1, 1, 1));
+    EXPECT_TRUE(body.empty());
+    EXPECT_EQ(body.width, 0u);
+}
+
 TEST(Extraction, PartitionsCurrentPointsByPriorVoxelWithoutUpdatingThePrior) {
     auto prior = std::make_shared<CloudT>();
     prior->push_back(pcl::PointXYZI(-4.02f, -5.02f, 0.0f, 1));

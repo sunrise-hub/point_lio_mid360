@@ -40,6 +40,7 @@ struct TrackDebug {
     TrackStep step = TrackStep::Ignored;
     std::size_t candidates = 0, invalid = 0, passed = 0, missed = 0;
     std::optional<double> min_d2;
+    std::optional<float> matched_mean_z;  // 仅本帧成功初始化或更新时提供给 RViz
     bool reset = false;
 };
 
@@ -81,7 +82,8 @@ public:
 
 private:
     // 输入同一 ID 的候选和帧尾时间，暂存第一次观测或用匹配的第二次观测初始化。
-    TrackStep initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s);
+    TrackStep initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s,
+                         TrackDebug* debug);
 
     // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
     const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;

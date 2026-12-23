@@ -11,18 +11,19 @@
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
 #include "motionUndistorter.hpp"
+#include "cloudExtraction.hpp"
 
 // 按帧尾时间同步 /cloud_registered_body 和 TF，结合安装外参将点云转到 map 系。
 // 开启补偿时，MotionUndistorter 还会用 /aft_mapped_to_init 逐点补偿己方运动。
-// 转换后的点云交给 main.cpp 的 processMapCloud() 做背景差分、ROI 过滤和聚类。
+// 用采集时的 body 坐标剔除己方车身，转换后的点云交给 main.cpp 的 processMapCloud() 做背景差分、ROI 过滤和聚类。
 class BodyCloudTransform {
 public:
-    // 最后一个参数仅用于统计耗时，点云帧尾时间仍以 header 为准。
+    // 最后两个参数为转换开始时刻和本帧剔除的车身点数，帧尾时间仍以 header 为准。
     using MapCallback = std::function<void(const std_msgs::msg::Header&, const CloudT::Ptr&,
-                                           std::chrono::steady_clock::time_point)>;
+                                           std::chrono::steady_clock::time_point, std::size_t)>;
 
     // 用 ROS 节点初始化订阅和 TF 监听，并注册接收 map 系点云的回调。
-    BodyCloudTransform(rclcpp::Node& node, MapCallback on_map_cloud);
+    BodyCloudTransform(rclcpp::Node& node, MapCallback on_map_cloud, std::optional<Rect> footprint);
 
 private:
     using CloudMsg = sensor_msgs::msg::PointCloud2;
@@ -46,6 +47,7 @@ private:
     tf2_ros::Buffer buffer_;
     tf2_ros::TransformListener listener_;
     const Eigen::Isometry3d base_from_body_;
+    const std::optional<Rect> footprint_;  // base_link 系下的底盘投影，空值表示关闭
     const std::chrono::milliseconds tf_wait_;
     std::deque<PendingFrame> pending_;
     std::optional<MotionUndistorter> undistorter_;

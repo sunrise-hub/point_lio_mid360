@@ -17,6 +17,30 @@ void startTrack(VehicleTracker& tracker) {
     tracker.update({observation(0)}, 1.1);
 }
 
+TEST(VehicleTracker, DisplayHeightFollowsOnlyTheAcceptedCandidate) {
+    VehicleTracker tracker;
+    TrackerDebug info;
+    auto match = observation(0, vehicle_ids::BR_OTHER);
+    auto other = observation(0.18f, vehicle_ids::BR_OTHER);
+    other.mean_z = 1.6f;
+    tracker.update({match}, 1.0, &info);
+    const auto& height = info.tracks[vehicle_ids::BR_OTHER].matched_mean_z;
+    EXPECT_FALSE(height);
+    match.mean_z = 0.81f;
+    tracker.update({other, match}, 1.1, &info);
+    ASSERT_TRUE(height);
+    EXPECT_FLOAT_EQ(*height, 0.81f);
+    match.mean_z = 0.93f;
+    tracker.update({match, other}, 1.2, &info);
+    ASSERT_TRUE(height);
+    EXPECT_FLOAT_EQ(*height, 0.93f);
+    other.mean_x = 5;
+    tracker.update({other}, 1.3, &info);
+    EXPECT_FALSE(height);
+    tracker.update({}, 1.4, &info);
+    EXPECT_FALSE(height);
+}
+
 TEST(VehicleTracker, AllIdsCanInitializeWithoutL1AndMissingFrameIsAllowed) {
     VehicleTracker tracker;
     const std::vector<Cluster> frame{observation(0), observation(1, 1), observation(2, 2),

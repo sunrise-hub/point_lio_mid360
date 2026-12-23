@@ -123,7 +123,7 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
         if(v.size()>=static_cast<std::size_t>(config.min_grid_nums)){ // 过滤掉小簇
             Cluster cluster;
             cluster.grid_count=v.size();
-            float sum_x=0.f,sum_y=0.f;
+            float sum_x=0.f,sum_y=0.f,sum_z=0.f;
             for(int idx:v){
                 const auto& nb=cells[idx];
                 cluster.min_gx = std::min(cluster.min_gx, nb.x_index);
@@ -135,9 +135,11 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
                 cluster.point_indices.insert(cluster.point_indices.end(),nb.point_indices.begin(),nb.point_indices.end());
                 sum_x += nb.x_sum;
                 sum_y += nb.y_sum;
+                sum_z += nb.z_sum;
             }
             cluster.mean_x = sum_x / cluster.point_indices.size();
             cluster.mean_y = sum_y / cluster.point_indices.size();
+            cluster.mean_z = sum_z / cluster.point_indices.size();
             double squared_sum_x = 0.0;
             double squared_sum_y = 0.0;
             for (int point_index : cluster.point_indices) {

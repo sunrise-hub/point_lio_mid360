@@ -47,7 +47,8 @@ const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vec
 }
 
 // 初始化
-TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s) {
+TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s,
+                         TrackDebug* debug) {
     // 空帧不抹掉上次观测，但也不能延长它的有效期。
     if (candidates.empty()) return TrackStep::Waiting;
     std::vector<InitialCandidate> current;
@@ -69,6 +70,8 @@ TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Clu
     track.kf.initialize(match->x, match->y, time_s, config_.position_variance,
                         config_.velocity_variance, config_.process_acceleration_std);
     track.last_update_s = time_s;
+    // current 与 candidates 顺序相同，显示确认初始化的这一帧所选簇的高度。
+    if (debug) debug->matched_mean_z = candidates[match - current.data()]->mean_z;
     track.tentative_candidates.clear();
     return TrackStep::Initialized;
 }
@@ -109,6 +112,7 @@ TrackStep VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector
     const auto best = std::min_element(filtered_clusters.begin(), filtered_clusters.end(),
         [](const Candidate& a, const Candidate& b) { return a.d2 < b.d2; });
     const bool updated = kf.update(best->cluster->mean_x, best->cluster->mean_y, kf.timestamp_s(), best->rx, best->ry);
+    if (updated && debug) debug->matched_mean_z = best->cluster->mean_z;
     return updated ? TrackStep::Updated : TrackStep::UpdateFailed;
 }
 
@@ -151,7 +155,7 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s,
             if (info) info->reset = true;
         }
         if (!track.kf.isInitialized()) {
-            const auto step = initialize(track, candidates, time_s);
+            const auto step = initialize(track, candidates, time_s, info);
             if (info) info->step = step;
             // 第二次观测已用于设置初始状态，不能再用它更新，否则协方差会被压小。
             continue;

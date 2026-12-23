@@ -105,6 +105,40 @@ Visualization Manager:
         Durability Policy: Volatile
         Depth: 1
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: 07 Tracks (position and observation age)
+      Enabled: true
+      Topic:
+        Value: /opponent_tracker/tracks
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Value: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: 08 Transfer ROI
+      Enabled: true
+      Topic:
+        Value: /opponent_tracker/transfer_roi
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 25; 220; 255
+      Alpha: 1
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: 09 Transfer (clusters, XY, state and coverage)
+      Enabled: true
+      Topic:
+        Value: /opponent_tracker/transfer
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 17; 24; 36

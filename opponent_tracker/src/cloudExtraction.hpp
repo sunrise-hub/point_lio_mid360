@@ -9,6 +9,8 @@
 #include <limits>
 #include <unordered_set>
 #include <vector>
+#include <stdexcept>
+#include <Eigen/Geometry>
 
 /*
     将原本的而vehicleExtraction 拆分为了两个类：fieldRegion 和 cloudExtraction
@@ -58,6 +60,22 @@ class cloudExtraction {
 public:
     // 根据先验点云和算法参数创建可重复使用的体素索引。
     cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size);
+
+    // 按采样时的 body 点判断是否落在底盘内，在一一对应的输出云中原地删除车身点。
+    template<class PointT>
+    static void removeSelf(const pcl::PointCloud<PointT>& body, CloudT& output,
+                           const Eigen::Isometry3d& base_from_body, const Rect& footprint) {
+        if (body.size() != output.size()) throw std::invalid_argument("车身过滤要求输入输出逐点对应");
+        const Eigen::Isometry3f to_base = base_from_body.cast<float>();
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            const Eigen::Vector3f base = to_base * body[i].getVector3fMap();
+            if (footprint.contains(base.x(), base.y())) continue;
+            if (kept != i) output[kept] = output[i];
+            ++kept;
+        }
+        output.resize(kept);
+    }
 
     // 返回未命中先验体素的有限点，background 可选接收被剔除的背景点。
     CloudT::Ptr bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background = nullptr) const;

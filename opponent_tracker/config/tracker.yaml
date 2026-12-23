@@ -9,6 +9,7 @@ vehicle_tracker_node:
     debug:
       enabled: true  # 总开关，含原有的点云摘要和 RViz 显示
       rviz: true  # 允许发布可视化话题，启动 RViz 窗口另用 rviz:=true
+      prior_voxel_size: 0.05  # 仅对 RViz 先验图降采样 (m)，0.0 显示原图，不影响背景差分
       tracker: true  # 各 ID 关联结果，状态变化时立即打印
       transfer: true  # 传递区可视化和完整台面覆盖率，开启后有簇也会扫描原始点云
       timing: true  # 分阶段平均耗时和整帧峰值，单位 ms
@@ -47,11 +48,16 @@ vehicle_tracker_node:
       min_visible_ratio: 0.60   # 无候选簇时，台面覆盖率达到该值才判空  这些个参数需要详细调整
 
     extraction:
-      voxel_size: 0.02  # 三维背景差分体素边长，单位 m
+      # 己方 BR 底盘投影，base_link 系 [左, 后, 右, 前] (m)，含边界，所有高度。
+      # 初值按定位包的 500 × 500 mm 底盘，未计入伸出的支架。
+      self_filter:
+        enabled: true
+        footprint: [-0.25, -0.25, 0.25, 0.25]
+      voxel_size: 0.05  # 三维背景差分体素边长，单位 m
       
       # 两个分支共用八邻域聚类算法，栅格边长 (m) 和密度门限可独立调整。
       vehicle_cluster:
-        grid_size: 0.04
+        grid_size: 0.05
         min_grid_points: 4
         min_grid_nums: 3
 

@@ -1,10 +1,11 @@
 #pragma once
 
+#include <array>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
-#include "cluster.hpp"
+#include "vehicleTracker.hpp"
 #include "common_types.hpp"
 #include "blockDetector.hpp"
 #include "fieldRegions.hpp"
@@ -16,7 +17,8 @@
 class ExtractionDisplay {
 public:
     explicit ExtractionDisplay(rclcpp::Node& node);
-    void publishPrior(const CloudT& prior);
+    // 从只读先验生成 RViz 点云，返回发布点数。体素边长为 0 时显示原图。
+    std::size_t publishPrior(const CloudT::ConstPtr& prior, double voxel_size);
     bool showBackground() const;
     // 用发布给决策的同一份快照，按固定 ID 显示滤波位置和观测年龄。
     void publishTracks(const vehicle_tracking_interfaces::msg::TrackedVehicles& tracks);
@@ -24,8 +26,10 @@ public:
     void publishTransfer(const std_msgs::msg::Header& header, const FieldRegions& field,
                          const CloudT& roi, const std::vector<Cluster>& clusters,
                          BlockState state, const SurfaceCoverage& coverage);
+    // 发布本帧点云与候选簇，按 ID 缓存成功关联的簇平均高度，供发布追踪标记时使用。
     void publish(const std_msgs::msg::Header& header, const CloudT& current, const CloudT& diff,
-                 const CloudT& background, const CloudT& roi, const std::vector<Cluster>& clusters);
+                 const CloudT& background, const CloudT& roi, const std::vector<Cluster>& clusters,
+                 const TrackerDebug& info);
 
 private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_pub_, current_pub_, background_pub_;
@@ -34,6 +38,7 @@ private:
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tracks_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr transfer_roi_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr transfer_pub_;
+    std::array<float, 3> track_heights_{};  // 仅用于显示，纯预测帧沿用上次观测高度
     std::size_t previous_count_ = 0;
     std::size_t previous_transfer_count_ = 0;
 };

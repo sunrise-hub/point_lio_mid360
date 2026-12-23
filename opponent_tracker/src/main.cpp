@@ -73,6 +73,7 @@ public:
             throw std::invalid_argument("publish_hz 必须为正数");
         }
         const double voxel_size = declare_parameter<double>("extraction.voxel_size");
+        const double prior_voxel_size = declare_parameter<double>("debug.prior_voxel_size", 0.05);
         // 兼容旧 YAML 的共用聚类参数，两个分支显式配置的值优先。
         ClusterConfig defaults;
         defaults.grid_size = declare_parameter<double>("extraction.grid_size", voxel_size);
@@ -88,15 +89,24 @@ public:
         extractor_ = std::make_unique<cloudExtraction>( prior_map_stage_.getPriorMap(), voxel_size);
         if (debug_.rviz) {
             display_.emplace(*this);
-            display_->publishPrior(*prior_map_stage_.getPriorMap());
+            const auto& prior = prior_map_stage_.getPriorMap();
+            const auto displayed = display_->publishPrior(prior, prior_voxel_size);
+            RCLCPP_INFO(get_logger(), "RViz 先验地图 %zu → %zu 点，显示体素 %.3f m",
+                        prior->size(), displayed, prior_voxel_size);
         }
         RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，车辆栅格 %.3f m，块栅格 %.3f m",
             is_red_ ? "红方" : "蓝方", voxel_size, vehicle_cluster_.grid_size, block_cluster_.grid_size);
 
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
+        std::optional<Rect> footprint;
+        if (declare_parameter<bool>("extraction.self_filter.enabled", false)) {
+            footprint = readRect("extraction.self_filter.footprint");
+            RCLCPP_INFO(get_logger(), "车身剔除 base_link x=[%.3f, %.3f] y=[%.3f, %.3f] m",
+                        footprint->min_x, footprint->max_x, footprint->min_y, footprint->max_y);
+        }
         body_transform_ = std::make_unique<BodyCloudTransform>(*this,
             std::bind(&VehicleTrackingNode::processMapCloud, this, std::placeholders::_1,
-                      std::placeholders::_2, std::placeholders::_3));
+                      std::placeholders::_2, std::placeholders::_3, std::placeholders::_4), footprint);
         // 创建timer
         timer_ = this->create_wall_timer(
             std::chrono::duration<double>(1.0/publish_hz_),
@@ -219,7 +229,7 @@ private:
     }
 
     void processMapCloud(const std_msgs::msg::Header& map_header, const CloudT::Ptr& cloud_ptr,
-                         PipelineDebug::Clock::time_point transform_start) {
+                         PipelineDebug::Clock::time_point transform_start, std::size_t self_points) {
         debug_.beginFrame(transform_start);
         // 每帧只差分一次。车辆和传递区的簇索引分别对应各自的 ROI 点云。
         CloudT background;
@@ -234,7 +244,7 @@ private:
         // 更新使用帧尾采样时间而非回调到达时间；空帧也要驱动所有已初始化目标预测。
         trackingNow();
         TrackerDebug info;
-        tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds(), debug_.tracker ? &info : nullptr);
+        tracker_.update(clusters, rclcpp::Time(map_header.stamp).seconds(), (debug_.tracker || display_) ? &info : nullptr);
         debug_.mark(PipelineDebug::Tracking);
         // 每个成功转换的点云帧只发布一次传递区状态，沿用 map 系帧尾时间戳。
         const auto blocks = extractor_->clustering(roi.transfer, field_.ownTransfer(), block_cluster_);
@@ -244,15 +254,15 @@ private:
         debug_.mark(PipelineDebug::Detection);
         publishTransfer(map_header, result);
         if (display_) {
-            display_->publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters);
+            display_->publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters, info);
             if (debug_.transfer) {
                 display_->publishTransfer(map_header, field_, *roi.transfer, blocks, result.state, coverage);
             }
         }
         if (!debug_.finishFrame(info)) return;
         RCLCPP_INFO(get_logger(),
-            "当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,%s",
-            cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),
+            "车身剔除 %zu,当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,%s",
+            self_points, cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),
             roi.transfer->size(), describeTransfer(result.state, blocks).c_str());
         if (debug_.transfer) {
             RCLCPP_INFO(get_logger(), "台面覆盖率 %d/%d (%.1f%%)，无簇判空门限 %.1f%%",

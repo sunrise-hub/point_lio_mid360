@@ -34,10 +34,10 @@ Eigen::Isometry3d computeBaseFromBody(rclcpp::Node& node) {
 }
 }  // namespace
 
-BodyCloudTransform::BodyCloudTransform(rclcpp::Node& node, MapCallback on_map_cloud)
+BodyCloudTransform::BodyCloudTransform(rclcpp::Node& node, MapCallback on_map_cloud, std::optional<Rect> footprint)
     : node_(node), on_map_cloud_(std::move(on_map_cloud)), buffer_(node.get_clock()),
       listener_(buffer_, &node, false), base_from_body_(computeBaseFromBody(node)),
-      tf_wait_(node.declare_parameter<int>("body_transform.tf_wait_ms", 200)) {
+      footprint_(footprint), tf_wait_(node.declare_parameter<int>("body_transform.tf_wait_ms", 200)) {
     if (tf_wait_.count() < 0) throw std::invalid_argument("body_transform.tf_wait_ms 不能为负");
     if (node.declare_parameter<bool>("motion_undistortion.enabled", true)) {
         const auto topic = node.declare_parameter<std::string>(
@@ -131,13 +131,18 @@ void BodyCloudTransform::processPending() {
                     "跳过点云：里程计未覆盖扫描起点或相邻位姿间隔过大");
                 continue;
             }
+            // 先用完整帧确定扫描时间，避免删掉帧尾点导致整帧时间偏移。
+            // 补偿保持点序，按原始 body 点判断车身，可避免底盘运动造成车身拖影。
+            if (footprint_) cloudExtraction::removeSelf(timed, *cloud, base_from_body_, *footprint_);
         } else {
             pcl::fromROSMsg(*msg, *cloud);
+            if (footprint_) cloudExtraction::removeSelf(*cloud, *cloud, base_from_body_, *footprint_);
             const Eigen::Matrix4f matrix = map_from_body.matrix().cast<float>();
             pcl::transformPointCloud(*cloud, *cloud, matrix);
         }
         auto header = msg->header;
         header.frame_id = cloud->header.frame_id = "map";
-        on_map_cloud_(header, cloud, transform_start);
+        const auto input_size = static_cast<std::size_t>(msg->width) * msg->height;
+        on_map_cloud_(header, cloud, transform_start, input_size - cloud->size());
     }
 }

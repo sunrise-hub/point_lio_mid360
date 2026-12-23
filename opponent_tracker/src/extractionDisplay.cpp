@@ -3,6 +3,8 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
+#include <pcl/filters/voxel_grid.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include "vehicle_tracking_interfaces/src/vehicle_ids.hpp"
 
@@ -61,7 +63,7 @@ void ExtractionDisplay::publishTracks(const vehicle_tracking_interfaces::msg::Tr
         if (dot.action == Marker::ADD) {
             dot.pose.position.x = it->x;
             dot.pose.position.y = it->y;
-            dot.pose.position.z = 0.15;  // 仅用于显示，跟踪器只估计平面位置。
+            dot.pose.position.z = track_heights_[id];
             dot.scale.x = dot.scale.y = dot.scale.z = 0.20;
             dot.color.r = 1.0f;
             dot.color.b = 0.85f;
@@ -70,7 +72,7 @@ void ExtractionDisplay::publishTracks(const vehicle_tracking_interfaces::msg::Tr
         Marker label = dot;
         label.ns = "track_labels";
         label.type = Marker::TEXT_VIEW_FACING;
-        label.pose.position.z = 0.50;
+        label.pose.position.z = dot.pose.position.z + 0.35;
         label.scale.z = 0.16;
         if (label.action == Marker::ADD) {
             label.text = std::string(candidateName(id)) + "  " +
@@ -82,12 +84,27 @@ void ExtractionDisplay::publishTracks(const vehicle_tracking_interfaces::msg::Tr
     tracks_pub_->publish(markers);
 }
 
-void ExtractionDisplay::publishPrior(const CloudT& prior) {
-    // 一次性发布加载的原始先验图，后启动的 RViz 也能收到。
+std::size_t ExtractionDisplay::publishPrior(const CloudT::ConstPtr& prior, double voxel_size) {
+    // 只在启动时对显示副本降采样。差分索引仍由完整先验构建。
+    const float leaf = static_cast<float>(voxel_size);
+    if (!std::isfinite(leaf) || leaf < 0 || (voxel_size != 0 && leaf == 0)) {
+        throw std::invalid_argument("debug.prior_voxel_size 必须为有限非负数 (m)");
+    }
     CloudMsg msg;
-    pcl::toROSMsg(prior, msg);
+    if (leaf > 0) {
+        pcl::VoxelGrid<CloudT::PointType> filter;
+        filter.setInputCloud(prior);
+        filter.setLeafSize(leaf, leaf, leaf);
+        CloudT preview;
+        filter.filter(preview);
+        pcl::toROSMsg(preview, msg);
+    } else {
+        // 一次性发布加载的原始先验图，后启动的 RViz 也能收到。
+        pcl::toROSMsg(*prior, msg);
+    }
     msg.header.frame_id = "map";
     prior_pub_->publish(msg);
+    return static_cast<std::size_t>(msg.width) * msg.height;
 }
 
 bool ExtractionDisplay::showBackground() const {
@@ -170,7 +187,14 @@ void appendClusters(MarkerArray& output, const std_msgs::msg::Header& header, co
 
 void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const CloudT& current,
                                 const CloudT& diff, const CloudT& background,
-                                const CloudT& roi, const std::vector<Cluster>& clusters) {
+                                const CloudT& roi, const std::vector<Cluster>& clusters,
+                                const TrackerDebug& info) {
+    // 即使 RViz 只打开 07 跟踪标记，也要在每次有效观测时更新高度。
+    for (std::size_t id = 0; id < info.tracks.size(); ++id) {
+        const auto& track = info.tracks[id];
+        if (track.reset) track_heights_[id] = 0;
+        if (track.matched_mean_z) track_heights_[id] = *track.matched_mean_z;
+    }
     publishCloud(current_pub_, header, current);
     publishCloud(background_pub_, header, background);
     publishCloud(diff_pub_, header, diff);
