@@ -20,6 +20,8 @@ public:
     // 从只读先验生成 RViz 点云，返回发布点数。体素边长为 0 时显示原图。
     std::size_t publishPrior(const CloudT::ConstPtr& prior, double voxel_size);
     bool showBackground() const;
+    // 仅在有订阅者时收集被膨胀额外剔除的点。
+    bool showDilationRemoved() const;
     // 用发布给决策的同一份快照，按固定 ID 显示滤波位置和观测年龄。
     void publishTracks(const vehicle_tracking_interfaces::msg::TrackedVehicles& tracks);
     // 输入己方传递区的 ROI 和对应簇，显示台面范围、观测位置、三态和覆盖率。
@@ -28,12 +30,12 @@ public:
                          BlockState state, const SurfaceCoverage& coverage);
     // 发布本帧点云与候选簇，按 ID 缓存成功关联的簇平均高度，供发布追踪标记时使用。
     void publish(const std_msgs::msg::Header& header, const CloudT& current, const CloudT& diff,
-                 const CloudT& background, const CloudT& roi, const std::vector<Cluster>& clusters,
-                 const TrackerDebug& info);
+                 const CloudT& background, const CloudT& dilation_removed, const CloudT& roi,
+                 const std::vector<Cluster>& clusters, const TrackerDebug& info);
 
 private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr prior_pub_, current_pub_, background_pub_;
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr diff_pub_, roi_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr dilation_pub_, diff_pub_, roi_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr clusters_pub_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tracks_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr transfer_roi_pub_;

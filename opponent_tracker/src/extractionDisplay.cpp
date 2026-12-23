@@ -38,6 +38,7 @@ ExtractionDisplay::ExtractionDisplay(rclcpp::Node& node) {
                                                 rclcpp::QoS(1).transient_local());
     current_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/current", qos);
     background_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/background", qos);
+    dilation_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/dilation_removed", qos);
     diff_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/bg_diff", qos);
     roi_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/roi", qos);
     clusters_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/clusters", qos);
@@ -105,6 +106,10 @@ std::size_t ExtractionDisplay::publishPrior(const CloudT::ConstPtr& prior, doubl
     msg.header.frame_id = "map";
     prior_pub_->publish(msg);
     return static_cast<std::size_t>(msg.width) * msg.height;
+}
+
+bool ExtractionDisplay::showDilationRemoved() const {
+    return dilation_pub_->get_subscription_count() != 0;
 }
 
 bool ExtractionDisplay::showBackground() const {
@@ -186,7 +191,7 @@ void appendClusters(MarkerArray& output, const std_msgs::msg::Header& header, co
 }  // namespace
 
 void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const CloudT& current,
-                                const CloudT& diff, const CloudT& background,
+                                const CloudT& diff, const CloudT& background, const CloudT& dilation_removed,
                                 const CloudT& roi, const std::vector<Cluster>& clusters,
                                 const TrackerDebug& info) {
     // 即使 RViz 只打开 07 跟踪标记，也要在每次有效观测时更新高度。
@@ -197,6 +202,7 @@ void ExtractionDisplay::publish(const std_msgs::msg::Header& header, const Cloud
     }
     publishCloud(current_pub_, header, current);
     publishCloud(background_pub_, header, background);
+    publishCloud(dilation_pub_, header, dilation_removed);
     publishCloud(diff_pub_, header, diff);
     publishCloud(roi_pub_, header, roi);
     if (clusters_pub_->get_subscription_count() == 0) return;

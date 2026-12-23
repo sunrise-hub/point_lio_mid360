@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 #include <stdexcept>
 #include <Eigen/Geometry>
@@ -58,8 +58,8 @@ struct GridCell {
 // 不依赖阵营、车辆 ID 或块的判定规则。
 class cloudExtraction {
 public:
-    // 根据先验点云和算法参数创建可重复使用的体素索引。
-    cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size);
+    // 先验按整格向三轴膨胀，半径为 0 时只剔除同格点。
+    cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size, int dilation = 0);
 
     // 按采样时的 body 点判断是否落在底盘内，在一一对应的输出云中原地删除车身点。
     template<class PointT>
@@ -77,8 +77,9 @@ public:
         output.resize(kept);
     }
 
-    // 返回未命中先验体素的有限点，background 可选接收被剔除的背景点。
-    CloudT::Ptr bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background = nullptr) const;
+    // 返回车辆和块共用的差分点。可选输出全部背景点和其中仅因膨胀而剔除的点。
+    CloudT::Ptr bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background = nullptr,
+                       CloudT* dilation_removed = nullptr) const;
 
     // 在给定矩形内对单帧点云做八邻域聚类，返回各簇及其在输入中的点索引。
     std::vector<Cluster> clustering(const CloudT::Ptr& input, const Rect& bounds,
@@ -86,11 +87,9 @@ public:
 
 private:
     const double voxel_size_;
-    std::unordered_set<int64_t> prior_voxels_set_;
+    enum class VoxelKind { Prior, Dilated };
+    std::unordered_map<int64_t, VoxelKind> prior_voxels_;
 
-    // 将先验地图的有限点写入体素集合。
-    void initSet(const CloudT& prior_cloud);
-
-    // 将一个点所在的三维体素编码为整数键。
-    int64_t getVoxelKey(const pcl::PointXYZI& point) const;
+    // 去重后只从原始先验格向外扩展，建好索引后每帧只读。
+    void initSet(const CloudT& prior_cloud, int dilation);
 };

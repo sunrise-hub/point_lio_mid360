@@ -17,6 +17,9 @@ def launch_tracker(context):
     voxel_size = LaunchConfiguration('voxel_size').perform(context)
     if voxel_size:
         overrides['extraction.voxel_size'] = float(voxel_size)
+    dilation = LaunchConfiguration('background_dilation').perform(context)
+    if dilation:
+        overrides['extraction.background_dilation'] = int(dilation)
     return [Node(
         package='opponent_tracker', executable='opponent_tracker', output='screen',
         parameters=[LaunchConfiguration('params_file'), overrides],
@@ -35,6 +38,8 @@ def generate_launch_description():
             [share, 'maps', 'XYZI.pcd'])),
         DeclareLaunchArgument('voxel_size', default_value='',
                               description='差分体素边长 (m)，留空使用 YAML 配置'),
+        DeclareLaunchArgument('background_dilation', default_value='', choices=['', '0', '1', '2'],
+                              description='共用背景膨胀格数，0 关闭，留空使用 YAML 配置'),
         OpaqueFunction(function=launch_tracker),
         Node(
             package='rviz2', executable='rviz2', output='screen',

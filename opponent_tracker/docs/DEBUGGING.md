@@ -60,7 +60,7 @@ ros2 launch opponent_tracker tracker.launch.py rviz:=true \
 ```
 
 - 当前默认蓝方 `isRed: false`。切换红方时，确认定位包 `TEAM_COLOR`、初始位姿和实际场地一致，跟踪包用 `isRed: true` 或在第 4 条命令的管道前加 `isRed:=true`。两个包的阵营配置相互独立。
-- `params_file` 省略时读取安装目录中的 YAML。显式 `isRed:=...`、`voxel_size:=...` 优先于 YAML。`prior_map_path` 默认指向安装目录 `maps/XYZI.pcd`，换图用 `prior_map_path:=/绝对路径/地图.pcd`。
+- `params_file` 省略时读取安装目录中的 YAML。显式 `isRed:=...`、`voxel_size:=...`、`background_dilation:=...` 优先于 YAML。`prior_map_path` 默认指向安装目录 `maps/XYZI.pcd`，换图用 `prior_map_path:=/绝对路径/地图.pcd`。
 - `rviz:=true` 启动窗口，`debug.rviz: true` 允许发布显示数据。仅启动窗口还需要对应的发布开关。单独开窗口可用 `rviz2 -d "$HOME/point_lio/src/opponent_tracker/config/tracker.rviz"`。
 - 参数在节点构造时读入。调参请改 YAML 后重启第 4 个终端的节点，避免运行中 `ros2 param set` 的回读值与算法内部缓存不一致。
 
@@ -68,9 +68,9 @@ ros2 launch opponent_tracker tracker.launch.py rviz:=true \
 
 当前蓝方配置的模拟运行输出如下，省去了 ROS 日志前缀。
 
-```text
+```text 
 RViz 先验地图 1543721 → 61213 点，显示体素 0.050 m
-点云提取器已初始化，己方蓝方，差分体素 0.020 m，车辆栅格 0.040 m，块栅格 0.040 m
+点云提取器已初始化，己方蓝方，差分体素 0.050 m，背景膨胀 1 格，车辆栅格 0.050 m，块栅格 0.040 m
 逐点运动补偿已开启，里程计 /aft_mapped_to_init
 订阅 /cloud_registered_body，IMU 在 base_link 中的位置 (0.20610, 0.10008, 0.00288) m
 ```
@@ -85,6 +85,7 @@ ros2 param get /vehicle_tracker_node prior_map_path
 ros2 param get /vehicle_tracker_node debug.prior_voxel_size
 ros2 param get /vehicle_tracker_node motion_undistortion.enabled
 ros2 param get /vehicle_tracker_node extraction.voxel_size
+ros2 param get /vehicle_tracker_node extraction.background_dilation
 ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.grid_size
 ros2 param get /vehicle_tracker_node extraction.block_cluster.grid_size
 ros2 param dump /vehicle_tracker_node
@@ -261,8 +262,9 @@ T_map_body(end) = T_map_base(end) × T_base_body
 |---|---|---|---|
 | 01 | `prior_map` | 开 | 灰蓝色先验图，默认按 5 cm 体素降采样。启动时发布一次 |
 | 02 | `current` | 开 | 橙黄色 map 当前帧，经过本包转换，位于差分之前 |
-| 03 | `background` | **关** | 红色，当帧中命中先验体素的点。可找出被误删的目标 |
-| 04 | `bg_diff` | 开 | 绿色，当帧未命中先验体素的有限点。尚未执行场地过滤 |
+| 03 | `background` | **关** | 红色，全部被差分剔除的背景点，包含 03b |
+| 03b | `dilation_removed` | **关** | 紫色，仅落入膨胀新增体素的点，检查贴墙目标和台面上的块是否被误删 |
+| 04 | `bg_diff` | 开 | 绿色，膨胀差分后保留的有限点，车辆和块共同使用，尚未分流 |
 | 05 | `roi` | **关** | 蓝色，车辆分支进入栅格之前的点，已剔除两侧传递区 |
 | 06 | `clusters` | 开 | 车辆簇彩色点和 `#序号 分类 (点数)` 标签，含未分类簇 |
 | 07 | `tracks` | 开 | 紫红圆点与 `TR_SELF  100 ms` 等标签，位置来自决策快照，时间为距上次有效观测的年龄 |
@@ -270,7 +272,7 @@ T_map_body(end) = T_map_base(end) × T_base_body
 | 09 | `transfer` | 开 | 台面矩形、三态、`surface` 覆盖率、彩色簇点、XY 圆点和坐标文字 |
 
 - 手动添加时用 `Reliable`、深度 1。01 的 Durability 选 `Transient Local`，其余用 `Volatile`。手动订阅 01 也要选对应持久性，才能收到早先发布的地图。
-- 02～06、08、09 随输入帧更新。07 随车辆定时器更新。除 01 外，调试数据会按订阅情况生成，关闭窗口后仍可用 `ros2 topic echo` 或 `hz` 临时订阅。03 仅在有订阅者时收集被移除点。
+- 02～06、08、09 随输入帧更新。07 随车辆定时器更新。除 01 外，调试数据会按订阅情况生成，关闭窗口后仍可用 `ros2 topic echo` 或 `hz` 临时订阅。03 和 03b 各自仅在有订阅者时收集点云。
 - 调试点云的 `Decay Time` 设为 0，避免多帧叠加。点大小会放大视觉密度。用 05 检查点数时暂时隐藏 01、02、04，避免把同一批点看成多批。
 - 标记有约 0.5 s 生命周期，目标或簇减少时发送删除标记。点云画面停留和标记消失可能是断流，查时间戳和 `/transfer_zone` 频率。传递区矩形在成功处理的空帧也应存在。
 - 06 的颜色和 `#序号` 每帧重新分配。同一车辆 ID 允许多个候选。07 的圆点放在显示高度 `z=0.15`，09 的圆点略高于簇顶，两者都只输出 XY。
@@ -288,7 +290,7 @@ ros2 topic echo /opponent_tracker/transfer_roi --once --field width
 <a id="render"></a>
 ### 打开 RViz 后桌面卡顿
 
-本包 `XYZI.pcd` 有 1,543,721 个点。01 只接收一次地图，RViz 刷新画面时仍会重绘可见点。默认 `debug.prior_voxel_size=0.05`，`/opponent_tracker/prior_map` 每个非空体素显示一个质心，共 61,213 个点。背景差分仍用原始 PCD 和 `extraction.voxel_size=0.02` 建索引。精查厘米级边缘时可减小显示体素或设为 `0.0` 后重启。
+本包 `XYZI.pcd` 有 1,543,721 个点。01 只接收一次地图，RViz 刷新画面时仍会重绘可见点。默认 `debug.prior_voxel_size=0.05`，`/opponent_tracker/prior_map` 每个非空体素显示一个质心，共 61,213 个点。背景差分仍用原始 PCD 和 `extraction.voxel_size` 建索引。精查厘米级边缘时可减小显示体素或设为 `0.0` 后重启。
 
 在这台笔记本上，无雷达输入时，RViz 显示完整先验图占用 Intel 核显渲染引擎约 94.8%，5 cm 显示体素下约 4.2%，关闭 01 后约 2.1%。这是短时对照结果。第 8 节的节点耗时不包含 RViz 绘制，节点 CPU 较低时也可能出现桌面卡顿。
 
@@ -302,7 +304,7 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 <a id="diff"></a>
 ## 4. 背景差分与点数摘要
 
-**建议开 01、02 核对位置，再交替看 03 和 04。** 先验图仅在启动时建立三维体素索引。当前点按 `floor(x / size)`、`floor(y / size)`、`floor(z / size)` 取格。本版本只检查同一个体素，匹配后移入 03，否则保留到 04。非有限点跳过。对同一帧，有限输入点数应等于 03 与 04 对应的点数之和。
+**建议开 01、02 核对位置，再交替看 03 和 04。** 先验图仅在启动时建立三维体素索引。当前点按 `floor(x / size)`、`floor(y / size)`、`floor(z / size)` 取格。初始化时先去重，再从原始先验格沿 XYZ 同时向外膨胀。每个当前点只查一次索引，命中原始格或膨胀格就移入 03，否则保留到 04。非有限点跳过。对同一帧，有限输入点数应等于 03 与 04 对应的点数之和。
 
 模拟输入产生的真实摘要如下。
 
@@ -321,7 +323,9 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 | 04 有大量零碎静态残点 | 在对齐可靠后可试增大体素，观察背景减少的同时是否误删靠近背景的目标 |
 | 04 有目标，05 没有 | 查 ROI 几何和 08，确认是否进入传递区分支 |
 
-当前 `extraction.voxel_size=0.02`，即 2 cm。体素越小，位置和点密度差异越容易产生背景残留。体素越大，近背景目标越容易与先验点同格。调整该值不会直接改变两个独立的聚类格子大小。
+随包 YAML 使用 `extraction.voxel_size=0.05` 和 `extraction.background_dilation=1`。一圈覆盖原格和 26 个相邻格，沿每轴向两侧各扩一格，实际容差随点在格内的位置变化。可选 0、1、2 格，旧 YAML 缺少该参数时按 0 处理。两个聚类栅格保持各自的配置。
+
+同段回放时先用 `ros2 launch opponent_tracker tracker.launch.py rviz:=true background_dilation:=0` 查看同格差分，重启改为 `background_dilation:=1`。单开 03b 看地面、台阶边缘和贴近台面的块。03b 是 03 的子集，不能重复计数。若目标在 03b 中大量出现，比较 05 和 08 的保留点数。传递区判空的台面覆盖率仍取 02。
 
 <a id="cluster"></a>
 ## 5. ROI 分流、车辆聚类和 ID 分类

@@ -3,13 +3,33 @@
 #include <queue>
 #include <stdexcept>
 
+namespace {
+struct VoxelIndex {
+    int x, y, z;
+};
+
+// 负坐标也要向下取整，避免原点两侧被划进同一格。
+VoxelIndex voxelIndex(const pcl::PointXYZI& point, double size) {
+    return {static_cast<int>(std::floor(point.x / size)),
+            static_cast<int>(std::floor(point.y / size)),
+            static_cast<int>(std::floor(point.z / size))};
+}
+
+// 每轴取低 21 位，先在各轴上加偏移再编码，避免跨轴进位。
+int64_t voxelKey(VoxelIndex index) {
+    return ((static_cast<int64_t>(index.x) & 0x1FFFFF) << 42) |
+           ((static_cast<int64_t>(index.y) & 0x1FFFFF) << 21) |
+            (static_cast<int64_t>(index.z) & 0x1FFFFF);
+}
+}  // namespace
+
 void ClusterConfig::validate() const {
     if (!std::isfinite(grid_size) || grid_size <= 0 || min_grid_points <= 0 || min_grid_nums <= 0) {
         throw std::invalid_argument("栅格尺寸、栅格点数和连通域栅格数必须为正");
     }
 }
 
-cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size)
+cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double voxel_size, int dilation)
     : voxel_size_(voxel_size) {
     if (!prior_cloud_ptr || prior_cloud_ptr->empty()) {
         throw std::invalid_argument("先验地图为空");
@@ -17,34 +37,54 @@ cloudExtraction::cloudExtraction(const CloudT::ConstPtr& prior_cloud_ptr, double
     if (!std::isfinite(voxel_size_) || voxel_size_ <= 0) {
         throw std::invalid_argument("差分体素尺寸必须为有限正数");
     }
-    initSet(*prior_cloud_ptr); // 实例初始化的时候就把先验地图转为体素地图了
+    if (dilation < 0 || dilation > 2) {
+        throw std::invalid_argument("extraction.background_dilation 只支持 0、1、2 格");
+    }
+    initSet(*prior_cloud_ptr, dilation);
 }
 
-void cloudExtraction::initSet(const CloudT& prior_cloud) {
-    prior_voxels_set_.reserve(prior_cloud.size());
+void cloudExtraction::initSet(const CloudT& prior_cloud, int dilation) {
+    std::vector<VoxelIndex> seeds;
+    prior_voxels_.reserve(prior_cloud.size());
     for (const auto& point : prior_cloud) {
-        if (pcl::isFinite(point)) prior_voxels_set_.insert(getVoxelKey(point));
-    }
-}
-
-CloudT::Ptr cloudExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background) const {
-    auto output_cloud_ptr=std::make_shared<CloudT>();
-    output_cloud_ptr->header = current_cloud->header;
-    output_cloud_ptr->reserve(current_cloud->size());
-    if (background) {
-        background->clear();
-        background->header = current_cloud->header;
-        background->reserve(current_cloud->size());
-    }
-    for(const auto& point:*current_cloud){ // 如果一个对象被声明为 const，那么在这个对象内部，只能调用那些同样被声明为 const 的成员函数
         if (!pcl::isFinite(point)) continue;
-        if(prior_voxels_set_.find(getVoxelKey(point))==prior_voxels_set_.end()){
-            output_cloud_ptr->push_back(point);
-        } else if (background) {
-            background->push_back(point);
+        const auto index = voxelIndex(point, voxel_size_);
+        const bool inserted = prior_voxels_.try_emplace(voxelKey(index), VoxelKind::Prior).second;
+        if (inserted && dilation > 0) seeds.push_back(index);
+    }
+    // 只扩展去重后的原始格。重叠时保留 Prior 标记，便于区分额外剔除的点。
+    for (const auto& seed : seeds) {
+        for (int dx = -dilation; dx <= dilation; ++dx) {
+            for (int dy = -dilation; dy <= dilation; ++dy) {
+                for (int dz = -dilation; dz <= dilation; ++dz) {
+                    const auto key = voxelKey({seed.x + dx, seed.y + dy, seed.z + dz});
+                    prior_voxels_.try_emplace(key, VoxelKind::Dilated);
+                }
+            }
         }
     }
-    return output_cloud_ptr ;
+}
+
+CloudT::Ptr cloudExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, CloudT* background,
+                                   CloudT* dilation_removed) const {
+    auto diff = std::make_shared<CloudT>();
+    for (auto* output : {diff.get(), background, dilation_removed}) {
+        if (!output) continue;
+        output->clear();
+        output->header = current_cloud->header;
+        output->reserve(current_cloud->size());
+    }
+    for (const auto& point : *current_cloud) {
+        if (!pcl::isFinite(point)) continue;
+        const auto it = prior_voxels_.find(voxelKey(voxelIndex(point, voxel_size_)));
+        if (it == prior_voxels_.end()) {
+            diff->push_back(point);
+            continue;
+        }
+        if (background) background->push_back(point);
+        if (dilation_removed && it->second == VoxelKind::Dilated) dilation_removed->push_back(point);
+    }
+    return diff;
 }
 
 std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const Rect& bounds,const ClusterConfig& config) const {
@@ -155,16 +195,4 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
         }
     }
     return clusters;
-}
-
-int64_t cloudExtraction::getVoxelKey(const pcl::PointXYZI& point) const{
-    int index_x=std::floor(point.x/voxel_size_); // 不加floor -0.1/0.2 会被截为0 而原本0.1/0.2也是截为0 会冲突 这里floor是-1
-    int index_y=std::floor(point.y/voxel_size_);
-    int index_z=std::floor(point.z/voxel_size_);
-    // 现在这样处理 负数是以补码形式存的 前面那些会被截掉 比如-1 会变成21个1 转成十进制是两百多万 这里直接这样子写 是因为几乎不可能会出现体素坐标为两百多万的
-    int64_t key = (static_cast<int64_t>(index_x) & 0x1FFFFF) << 42  // 0x1FFFFF二进制是21个1，将高于21位的数据全都去掉，左移到42-62
-                | (static_cast<int64_t>(index_y) & 0x1FFFFF) << 21  // 21-41
-                | (static_cast<int64_t>(index_z) & 0x1FFFFF);       //  0-20  最高为是符号位为0
-
-    return key;
 }

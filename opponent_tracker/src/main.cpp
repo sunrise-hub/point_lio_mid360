@@ -73,6 +73,7 @@ public:
             throw std::invalid_argument("publish_hz 必须为正数");
         }
         const double voxel_size = declare_parameter<double>("extraction.voxel_size");
+        const int dilation = declare_parameter<int>("extraction.background_dilation", 0);
         const double prior_voxel_size = declare_parameter<double>("debug.prior_voxel_size", 0.05);
         // 兼容旧 YAML 的共用聚类参数，两个分支显式配置的值优先。
         ClusterConfig defaults;
@@ -86,7 +87,7 @@ public:
         prior_map_stage_.loadPriorMap(prior_map_path_);
 
         // 先验地图只建一次体素索引,后续所有点云帧共用。
-        extractor_ = std::make_unique<cloudExtraction>( prior_map_stage_.getPriorMap(), voxel_size);
+        extractor_ = std::make_unique<cloudExtraction>(prior_map_stage_.getPriorMap(), voxel_size, dilation);
         if (debug_.rviz) {
             display_.emplace(*this);
             const auto& prior = prior_map_stage_.getPriorMap();
@@ -94,8 +95,8 @@ public:
             RCLCPP_INFO(get_logger(), "RViz 先验地图 %zu → %zu 点，显示体素 %.3f m",
                         prior->size(), displayed, prior_voxel_size);
         }
-        RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，车辆栅格 %.3f m，块栅格 %.3f m",
-            is_red_ ? "红方" : "蓝方", voxel_size, vehicle_cluster_.grid_size, block_cluster_.grid_size);
+        RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，背景膨胀 %d 格，车辆栅格 %.3f m，块栅格 %.3f m",
+            is_red_ ? "红方" : "蓝方", voxel_size, dilation, vehicle_cluster_.grid_size, block_cluster_.grid_size);
 
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         std::optional<Rect> footprint;
@@ -232,9 +233,11 @@ private:
                          PipelineDebug::Clock::time_point transform_start, std::size_t self_points) {
         debug_.beginFrame(transform_start);
         // 每帧只差分一次。车辆和传递区的簇索引分别对应各自的 ROI 点云。
-        CloudT background;
+        CloudT background, dilation_removed;
         const bool show_background = display_ && display_->showBackground();
-        const auto diff_cloud = extractor_->bgDiff(cloud_ptr, show_background ? &background : nullptr);
+        const bool show_dilation = display_ && display_->showDilationRemoved();
+        const auto diff_cloud = extractor_->bgDiff(cloud_ptr, show_background ? &background : nullptr,
+                                                   show_dilation ? &dilation_removed : nullptr);
         debug_.mark(PipelineDebug::Diff);
         const auto roi = field_.roiProcess(*diff_cloud, block_detector_.minPointZ());
         debug_.mark(PipelineDebug::Roi);
@@ -254,7 +257,8 @@ private:
         debug_.mark(PipelineDebug::Detection);
         publishTransfer(map_header, result);
         if (display_) {
-            display_->publish(map_header, *cloud_ptr, *diff_cloud, background, *roi.vehicles, clusters, info);
+            display_->publish(map_header, *cloud_ptr, *diff_cloud, background, dilation_removed,
+                              *roi.vehicles, clusters, info);
             if (debug_.transfer) {
                 display_->publishTransfer(map_header, field_, *roi.transfer, blocks, result.state, coverage);
             }

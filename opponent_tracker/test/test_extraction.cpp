@@ -94,6 +94,57 @@ TEST(Extraction, PartitionsCurrentPointsByPriorVoxelWithoutUpdatingThePrior) {
     EXPECT_EQ(extractor.bgDiff(frame)->size(), 1u);
 }
 
+TEST(Extraction, DilationUsesOriginalVoxelsAndIncludesAllNeighborsAcrossZero) {
+    auto prior = std::make_shared<CloudT>();
+    for (int i = 0; i < 2; ++i) prior->push_back(pcl::PointXYZI(-0.025f, -0.025f, -0.025f, 0));
+    auto frame = std::make_shared<CloudT>();
+    frame->header.frame_id = "map";
+    for (int x = -2; x <= 2; ++x) {
+        for (int y = -2; y <= 2; ++y) {
+            for (int z = -2; z <= 2; ++z) {
+                frame->push_back(pcl::PointXYZI(x * 0.05f - 0.025f, y * 0.05f - 0.025f,
+                                               z * 0.05f - 0.025f, 0));
+            }
+        }
+    }
+    CloudT background, extra;
+    for (int radius : {1, 2, 0}) {
+        cloudExtraction extractor(prior, 0.05, radius);
+        const auto diff = extractor.bgDiff(frame, &background, &extra);
+        const std::size_t width = 2 * radius + 1;
+        EXPECT_EQ(background.size(), width * width * width);
+        EXPECT_EQ(diff->size() + background.size(), frame->size());
+        EXPECT_EQ(extra.size() + 1, background.size());
+        EXPECT_EQ(extra.header.frame_id, "map");
+        EXPECT_EQ(extractor.bgDiff(frame)->size(), diff->size());
+    }
+    EXPECT_THROW(cloudExtraction(prior, 0.05, -1), std::invalid_argument);
+    EXPECT_THROW(cloudExtraction(prior, 0.05, 3), std::invalid_argument);
+}
+
+TEST(Extraction, VehiclesAndTransferShareDilatedBackgroundBeforeRoi) {
+    auto prior = std::make_shared<CloudT>();
+    auto frame = std::make_shared<CloudT>();
+    for (float y : {-1.53f, -3.5f}) {
+        // 相邻的两个原始格都要保留原始标记，上一格的膨胀不能覆盖下一格。
+        for (float z : {0.575f, 0.625f}) prior->push_back(pcl::PointXYZI(-1.3f, y, z, 0));
+        for (float z : {0.625f, 0.675f, 0.80f}) frame->push_back(pcl::PointXYZI(-1.3f, y, z, 0));
+    }
+    FieldRegions field(makeFieldConfig(), false);
+    const auto original = field.roiProcess(*cloudExtraction(prior, 0.05, 0).bgDiff(frame), block_min_z);
+    ASSERT_EQ(original.vehicles->size(), 2u);
+    ASSERT_EQ(original.transfer->size(), 2u);
+    CloudT extra;
+    const auto diff = cloudExtraction(prior, 0.05, 1).bgDiff(frame, nullptr, &extra);
+    ASSERT_EQ(extra.size(), 2u);
+    for (const auto& point : extra) EXPECT_FLOAT_EQ(point.z, 0.675f);
+    const auto roi = field.roiProcess(*diff, block_min_z);
+    for (const auto& cloud : {roi.vehicles, roi.transfer}) {
+        ASSERT_EQ(cloud->size(), 1u);
+        EXPECT_FLOAT_EQ(cloud->front().z, 0.80f);
+    }
+}
+
 TEST(Extraction, ChangingVoxelSizeDoesNotChangeClusteringGrid) {
     auto prior = std::make_shared<CloudT>();
     prior->push_back(pcl::PointXYZI(-4.08f, -5.02f, 0, 0));

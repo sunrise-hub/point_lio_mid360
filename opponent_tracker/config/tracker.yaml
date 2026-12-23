@@ -54,6 +54,7 @@ vehicle_tracker_node:
         enabled: true
         footprint: [-0.25, -0.25, 0.25, 0.25]
       voxel_size: 0.05  # 三维背景差分体素边长，单位 m
+      background_dilation: 1  # 车辆和块共用。先验沿 XYZ 各膨胀 0/1/2 格，0 恢复同格差分
       
       # 两个分支共用八邻域聚类算法，栅格边长 (m) 和密度门限可独立调整。
       vehicle_cluster:
