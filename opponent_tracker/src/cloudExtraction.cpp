@@ -24,8 +24,9 @@ int64_t voxelKey(VoxelIndex index) {
 }  // namespace
 
 void ClusterConfig::validate() const {
-    if (!std::isfinite(grid_size) || grid_size <= 0 || min_grid_points <= 0 || min_grid_nums <= 0) {
-        throw std::invalid_argument("栅格尺寸、栅格点数和连通域栅格数必须为正");
+    if (!std::isfinite(grid_size) || grid_size <= 0 || min_grid_points <= 0 || min_grid_nums <= 0 ||
+        min_cluster_points <= 0) {
+        throw std::invalid_argument("栅格尺寸、单格点数、连通格数和整簇点数下限必须为正");
     }
 }
 
@@ -89,7 +90,7 @@ CloudT::Ptr cloudExtraction::bgDiff(const CloudT::ConstPtr& current_cloud, Cloud
 
 std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const Rect& bounds,const ClusterConfig& config) const {
     config.validate();
-    if (input->empty()) return {};
+    if (input->size() < static_cast<std::size_t>(config.min_cluster_points)) return {};
 
     const double width = std::ceil((bounds.max_x - bounds.min_x) / config.grid_size);
     const double height = std::ceil((bounds.max_y - bounds.min_y) / config.grid_size);
@@ -135,9 +136,12 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
         q.push(k);
         v.push_back(k);
         labels[k]=cur_label_num;
+        // 允许稀疏格连接相邻回波，等整个连通域搜索完再判断总点数。
+        std::size_t point_count = 0;
         while(!q.empty()){
             int idx=q.front();
             q.pop();
+            point_count += cells[idx].point_indices.size();
             int gy=idx/W;
             int gx=idx%W;
             // 遍历8邻域
@@ -160,8 +164,10 @@ std::vector<Cluster> cloudExtraction::clustering(const CloudT::Ptr& input, const
             }
         }
         // 到这里处理完了一个簇 v里面是这一个簇的所有格子索引
-        if(v.size()>=static_cast<std::size_t>(config.min_grid_nums)){ // 过滤掉小簇
+        if (v.size() >= static_cast<std::size_t>(config.min_grid_nums) &&
+            point_count >= static_cast<std::size_t>(config.min_cluster_points)) {
             Cluster cluster;
+            cluster.point_indices.reserve(point_count);
             cluster.grid_count=v.size();
             float sum_x=0.f,sum_y=0.f,sum_z=0.f;
             for(int idx:v){

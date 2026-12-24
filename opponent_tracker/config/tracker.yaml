@@ -57,10 +57,11 @@ vehicle_tracker_node:
       background_dilation: 1  # 车辆和块共用。先验沿 XYZ 各膨胀 0/1/2 格，0 恢复同格差分
       
       # 两个分支共用八邻域聚类算法，栅格边长 (m) 和密度门限可独立调整。
-      vehicle_cluster:
-        grid_size: 0.05
-        min_grid_points: 4
+      vehicle_cluster:  # 全场车辆统一聚类，区域只用于后续 ID 分类
+        grid_size: 0.07
+        min_grid_points: 1  # 单点格也可参与八邻域连通
         min_grid_nums: 3
+        min_cluster_points: 10  # BFS 完成后过滤整簇点数不足的连通域
 
       block_cluster:
         grid_size: 0.04

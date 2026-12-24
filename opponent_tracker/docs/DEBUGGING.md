@@ -70,7 +70,8 @@ ros2 launch opponent_tracker tracker.launch.py rviz:=true \
 
 ```text 
 RViz 先验地图 1543721 → 61213 点，显示体素 0.050 m
-点云提取器已初始化，己方蓝方，差分体素 0.050 m，背景膨胀 1 格，车辆栅格 0.050 m，块栅格 0.040 m
+点云提取器已初始化，己方蓝方，差分体素 0.050 m，背景膨胀 1 格，车辆栅格 0.070 m，块栅格 0.040 m
+车辆聚类：每格至少 1 点，至少 3 个连通格，整簇至少 10 点
 逐点运动补偿已开启，里程计 /aft_mapped_to_init
 订阅 /cloud_registered_body，IMU 在 base_link 中的位置 (0.20610, 0.10008, 0.00288) m
 ```
@@ -87,6 +88,9 @@ ros2 param get /vehicle_tracker_node motion_undistortion.enabled
 ros2 param get /vehicle_tracker_node extraction.voxel_size
 ros2 param get /vehicle_tracker_node extraction.background_dilation
 ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.grid_size
+ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_grid_points
+ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_grid_nums
+ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_cluster_points
 ros2 param get /vehicle_tracker_node extraction.block_cluster.grid_size
 ros2 param dump /vehicle_tracker_node
 ```
@@ -275,7 +279,7 @@ T_map_body(end) = T_map_base(end) × T_base_body
 - 02～06、08、09 随输入帧更新。07 随车辆定时器更新。除 01 外，调试数据会按订阅情况生成，关闭窗口后仍可用 `ros2 topic echo` 或 `hz` 临时订阅。03 和 03b 各自仅在有订阅者时收集点云。
 - 调试点云的 `Decay Time` 设为 0，避免多帧叠加。点大小会放大视觉密度。用 05 检查点数时暂时隐藏 01、02、04，避免把同一批点看成多批。
 - 标记有约 0.5 s 生命周期，目标或簇减少时发送删除标记。点云画面停留和标记消失可能是断流，查时间戳和 `/transfer_zone` 频率。传递区矩形在成功处理的空帧也应存在。
-- 06 的颜色和 `#序号` 每帧重新分配。同一车辆 ID 允许多个候选。07 的圆点放在显示高度 `z=0.15`，09 的圆点略高于簇顶，两者都只输出 XY。
+- 06 的颜色和 `#序号` 每帧重新分配。同一车辆 ID 允许多个候选。07 的圆点高度取最近一次成功关联簇的逐点平均 Z，09 的圆点略高于簇顶，两者都只输出 XY。
 
 ```bash
 ros2 topic list -t | grep -E 'opponent_tracker|tracked_vehicles|transfer_zone'
@@ -340,17 +344,20 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 
 ### 5.2 从 05 到 06，从 08 到 09
 
-车辆和块复用二维 XY 栅格八邻域 BFS，各自独立调参。车辆前缀为 `extraction.vehicle_cluster`，块前缀为 `extraction.block_cluster`。
+车辆和块复用二维 XY 栅格八邻域 BFS。下表是随包 YAML 的试验配置，参数前缀均在 `extraction` 下。
 
-| 参数 | 两分支当前值 | 作用与调节代价 |
-|---|---|---|
-| `grid_size` | `0.04 m` | 增大可让稀疏点更容易落入相邻格，但可能粘连两个物体，也可能使小物体占用的格数变少 |
-| `min_grid_points` | `4` | 单格至少 4 点才参与连通。降低可找回稀疏面，也会保留更多噪点和连接两簇的散点 |
-| `min_grid_nums` | `3` | 连通域至少 3 个有效格才输出。降低可保留小目标或碎片，也会增加误检 |
+| 参数 | 全场车辆 `vehicle_cluster` | 块 `block_cluster` |
+|---|---:|---:|
+| `grid_size` 栅格边长 | 7 cm | 4 cm |
+| `min_grid_points` 参与连通的单格最少点数 | 1 | 4 |
+| `min_grid_nums` 最少连通格数 | 3 | 3 |
+| `min_cluster_points` 整簇最少点数 | 10 | 1（缺省，不额外过滤） |
 
-**为何一大团点不成簇**。本配置要求至少 3 个相互连通的有效格，每格至少 4 点。12 点只是必要下限。80 点竖直堆在同一 XY 格仍然只有 1 格。20 个相邻格各有 3 点时，60 点全部过不了单格门限。对角相邻也算连通，隔着不合格的空格则可能断成两簇。Z 用于高度统计，连通关系只看 XY。
+**全场车辆只聚类一次。** 05 中的 L1、L2 和地面点使用相同参数，不按区域切开目标。形成候选簇后，再用 XY 均值划分车辆 ID。08 中的块独立聚类，仍要求至少 3 个连通格，每格至少 4 点。
 
-**建议一次只改一个量**，以下数字仅用于对照实验。05 稀疏可先把车辆 `min_grid_points` 从 4 试到 3。小而密的目标可单试 `min_grid_nums` 从 3 到 2。单车分裂可单试 `grid_size` 从 0.04 到 0.05，同时观察两车靠近时是否合并。比较空场误簇和有目标时的漏检后再决定是否保留。现有日志没有逐格点数或每个废弃簇的拒绝原因，不能只凭一张 RViz 图断定具体门限。
+**先看单格，再看整簇。** BFS 只连接满足单格门槛的八邻格，包含对角方向。搜索结束后，连通格数和整簇点数都要达标。车辆的三个相邻格各有 4、1、5 个点，可以形成一个 10 点簇。若只有 4、1、4 个点，整簇点数不足。即便有 80 个点落在同一个格子里，也过不了格数门槛。Z 参与高度统计，连通关系只看 XY。
+
+**现场对照** 交替看 05 和 06。一个目标被拆分时，检查两部分之间是否有空格。两个相邻目标被散点连成一簇时，可单独把 `extraction.vehicle_cluster.min_grid_points` 从 1 调到 2，重启后对比同段数据，留意远处稀疏目标是否再次断开。零散小簇过多时可单独提高 `min_cluster_points`，观察空场误簇和有目标时的漏检。
 
 ### 5.3 读懂 06 的分类标签
 

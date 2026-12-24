@@ -98,6 +98,9 @@ public:
         RCLCPP_INFO(get_logger(), "点云提取器已初始化，己方%s，差分体素 %.3f m，背景膨胀 %d 格，车辆栅格 %.3f m，块栅格 %.3f m",
             is_red_ ? "红方" : "蓝方", voxel_size, dilation, vehicle_cluster_.grid_size, block_cluster_.grid_size);
 
+        RCLCPP_INFO(get_logger(), "车辆聚类：每格至少 %d 点，至少 %d 个连通格，整簇至少 %d 点",
+                    vehicle_cluster_.min_grid_points, vehicle_cluster_.min_grid_nums, vehicle_cluster_.min_cluster_points);
+
         // body 点云 + 局部里程计 + 帧尾 TF → 运动补偿并转到 map → 差分 → ROI → 聚类。
         std::optional<Rect> footprint;
         if (declare_parameter<bool>("extraction.self_filter.enabled", false)) {
@@ -188,6 +191,7 @@ private:
         config.grid_size = declare_parameter<double>(prefix + ".grid_size", config.grid_size);
         config.min_grid_points = declare_parameter<int>(prefix + ".min_grid_points", config.min_grid_points);
         config.min_grid_nums = declare_parameter<int>(prefix + ".min_grid_nums", config.min_grid_nums);
+        config.min_cluster_points = declare_parameter<int>(prefix + ".min_cluster_points", config.min_cluster_points);
         config.validate();
         return config;
     }
@@ -241,6 +245,7 @@ private:
         debug_.mark(PipelineDebug::Diff);
         const auto roi = field_.roiProcess(*diff_cloud, block_detector_.minPointZ());
         debug_.mark(PipelineDebug::Roi);
+        // 全场车辆只聚类一次，连通域确定后再按簇中心划分区域和 ID。
         auto clusters = extractor_->clustering(roi.vehicles, field_.bounds(), vehicle_cluster_);
         field_.setClusterId(clusters);
         debug_.mark(PipelineDebug::VehicleCluster);

@@ -36,6 +36,7 @@ struct ClusterConfig {
     double grid_size{};  // 二维聚类栅格边长，单位 m
     int min_grid_points = 5;
     int min_grid_nums = 3;
+    int min_cluster_points = 1;  // 连通后整簇的点数下限，旧配置默认不额外过滤
 
     // 非法栅格尺寸或密度门限会抛出异常。
     void validate() const;

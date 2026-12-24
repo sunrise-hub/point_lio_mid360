@@ -233,6 +233,67 @@ TEST(Extraction, SwapsGroundIdsOnlyAndKeepsL1Priority) {
     }
 }
 
+TEST(Extraction, SparseConnectivityCountsPointsPerComponentAfterBfs) {
+    cloudExtraction extractor(makeMap(), 0.05);
+    const Rect area(0, 0, 2, 2);
+    const ClusterConfig sparse{0.07, 1, 3, 10};
+    auto points = std::make_shared<CloudT>();
+    // 两端各 4、5 点，中间仅 1 点斜向连接。隔开的 9 点和单格 12 点都不应通过。
+    auto add = [&](float x, float y, int n) {
+        for (int i = 0; i < n; ++i) points->push_back(pcl::PointXYZI(x, y, 1, 0));
+    };
+    add(0.03f, 0.03f, 4);
+    add(0.10f, 0.10f, 1);
+    add(0.17f, 0.17f, 5);
+    for (float x : {0.73f, 0.80f, 0.87f}) add(x, 0.03f, 3);
+    add(1.50f, 0.03f, 12);
+    const auto clusters = extractor.clustering(points, area, sparse);
+    ASSERT_EQ(clusters.size(), 1u);
+    EXPECT_EQ(clusters[0].grid_count, 3);
+    EXPECT_EQ(clusters[0].point_indices.size(), 10u);
+    EXPECT_NEAR(clusters[0].mean_x, 0.107, 1e-6);
+    EXPECT_TRUE(extractor.clustering(points, area, {0.07, 2, 3, 10}).empty());
+    EXPECT_TRUE(extractor.clustering(points, area, {0.07, 1, 3, 11}).empty());
+    EXPECT_THROW(extractor.clustering(points, area, {0.07, 1, 3, 0}), std::invalid_argument);
+}
+
+TEST(Extraction, SinglePointBridgeKeepsTwoDenseFacesTogether) {
+    cloudExtraction extractor(makeMap(), 0.05);
+    auto points = std::make_shared<CloudT>();
+    // 两边各 3 个密集格，中间一格仅 1 点，旧的单格门槛会切断连接。
+    for (int cell = 0; cell < 7; ++cell) {
+        for (int i = 0; i < (cell == 3 ? 1 : 4); ++i) {
+            points->push_back(pcl::PointXYZI(0.02f + cell * 0.05f, -1.53f, 1, 0));
+        }
+    }
+    const auto bounds = makeFieldConfig().bounds;
+    ASSERT_EQ(extractor.clustering(points, bounds, {0.05, 4, 3}).size(), 2u);
+    const auto clusters = extractor.clustering(points, bounds, {0.07, 1, 3, 10});
+    ASSERT_EQ(clusters.size(), 1u);
+    EXPECT_EQ(clusters.front().point_indices.size(), 25u);
+    EXPECT_NEAR(clusters.front().mean_x, 0.17, 1e-6);
+}
+
+TEST(Extraction, SameSparseThresholdsAcrossFieldBeforeIdClassification) {
+    cloudExtraction extractor(makeMap(), 0.05);
+    FieldRegions field(makeFieldConfig(), false);
+    CloudT diff;
+    // 两侧地面、L1 和内层台面各放一个相同的稀疏目标。
+    for (float y : {-3.8f, -1.53f, 0.8f, 3.8f}) {
+        for (int i = 0; i < 10; ++i) diff.push_back(pcl::PointXYZI(-0.30f + i * 0.025f, y, 1.7f, 0));
+    }
+    const auto roi = field.roiProcess(diff, block_min_z);
+    auto clusters = extractor.clustering(roi.vehicles, field.bounds(), {0.07, 1, 3, 10});
+    ASSERT_EQ(clusters.size(), 4u);
+    field.setClusterId(clusters);
+    for (const auto& cluster : clusters) {
+        EXPECT_EQ(cluster.point_indices.size(), 10u);
+        const int expected = cluster.mean_y < -3 ? vehicle_ids::TR_SELF :
+                             cluster.mean_y > 3 ? vehicle_ids::TR_OTHER : vehicle_ids::BR_OTHER;
+        EXPECT_EQ(cluster.id, expected);
+    }
+}
+
 TEST(Extraction, RequiresEnoughDenseConnectedCells) {
     cloudExtraction extractor(makeMap(), 0.05);
     auto points = std::make_shared<CloudT>();
