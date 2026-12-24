@@ -97,6 +97,22 @@ Visualization Manager:
       Decay Time: 0
       Value: true
     - Class: rviz_default_plugins/PointCloud2
+      Name: 04b Vehicle geometry removed
+      Enabled: false
+      Topic:
+        Value: /opponent_tracker/geometry_removed
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 1
+      Position Transformer: XYZ
+      Color Transformer: FlatColor
+      Color: 255; 111; 30
+      Alpha: 1
+      Style: Points
+      Size (Pixels): 4
+      Decay Time: 0
+      Value: false
+    - Class: rviz_default_plugins/PointCloud2
       Name: 05 ROI
       Enabled: false
       Topic:

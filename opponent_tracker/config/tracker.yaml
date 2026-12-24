@@ -27,9 +27,9 @@ vehicle_tracker_node:
       max_missed_frame: 30  # 连续漏检上限，达到后重新等待两次观测确认
       cloud_hz: 10.0  # 标称点云频率，断流时最长外推 max_missed_frame / cloud_hz 秒
 
-    # 与 tr_dt35_pointlio/launch/tr_dt35_bringup.launch.py 的安装参数保持一致。
+    # 安装角与所用的 br_dt35_pointlio 或 tr_dt35_pointlio 启动配置保持一致。
     body_transform:
-      mount_rpy_deg: [0.0, 0.0, 91.3]  # 安装角，不含底盘轴系的 -90° 重映射
+      mount_rpy_deg: [0.0, 0.0, 90.55]  # 安装角，不含底盘轴系的 -90° 重映射
       lidar_xyz: [0.194577, 0.077044, 0.047]  # 雷达点云原点在 base_link 下的位置 (m)
       trim_xyz: [-0.011, -0.02329, 0.04412]  # 雷达点云原点在 IMU 下的位置 (m)
       tf_wait_ms: 200  # 帧尾里程计和 map -> base_link TF 共用的等待上限 (ms)
@@ -54,12 +54,26 @@ vehicle_tracker_node:
         enabled: true
         footprint: [-0.25, -0.25, 0.25, 0.25]
       voxel_size: 0.05  # 三维背景差分体素边长，单位 m
-      background_dilation: 1  # 车辆和块共用。先验沿 XYZ 各膨胀 0/1/2 格，0 恢复同格差分
+      background_dilation: 2  # 车辆和块共用。先验沿 XYZ 各膨胀 0/1/2 格，0 恢复同格差分
       
+      # 只处理车辆分支。按当前帧拟合局部背景，以下均为实测前的试验初值。
+      geometry:
+        enabled: true         # false 退回原有的体素差分 + ROI
+        l1_z: 0.60            # L1 台面高度，XY 边界沿用 regions.total_l1
+        l2_z: 0.90            # L2 台面高度
+        l2_half_size: 1.50    # L2 以场地中心为原点的正方形半边长
+        floor_search: 0.18    # 在标称高度上下寻找水平面 (m)
+        floor_tolerance: 0.035 # 到实测平面的删除厚度 (m，单侧)
+        max_tilt_deg: 3.0     # 过陡的坡面不作为台面
+        wall_search: 0.60     # 在标称侧壁附近寻找垂直面 (m)，并非删除宽度
+        wall_tolerance: 0.045 # 到实测墙面的删除厚度 (m，单侧)
+        max_yaw_deg: 7.0      # 侧壁相对场地轴线允许的偏转角
+        min_wall_span: 1.20   # 墙段最小连续观测跨度 (m)，避免把短车身当墙
+
       # 两个分支共用八邻域聚类算法，栅格边长 (m) 和密度门限可独立调整。
       vehicle_cluster:  # 全场车辆统一聚类，区域只用于后续 ID 分类
         grid_size: 0.07
-        min_grid_points: 1  # 单点格也可参与八邻域连通
+        min_grid_points: 1  # 单点格也可参与八邻域连通 需要重点关注两个相邻物体是否会因为单点格的连接而被错误聚成一个簇，否则就调为2（不过贴的近的话，这也没有办法了）
         min_grid_nums: 3
         min_cluster_points: 10  # BFS 完成后过滤整簇点数不足的连通域
 

@@ -40,6 +40,9 @@ public:
     // 返回车辆聚类使用的全场范围。
     const Rect& bounds() const { return config_.bounds; }
 
+    // 返回总 L1 边界，台面模型与车辆区域分类共用此范围。
+    const Rect& l1Bounds() const { return config_.total_l1; }
+
     // 返回己方传递区范围，用于建立局部栅格。
     const Rect& ownTransfer() const { return isRed_ ? config_.transfer_red : config_.transfer_blue; }
 

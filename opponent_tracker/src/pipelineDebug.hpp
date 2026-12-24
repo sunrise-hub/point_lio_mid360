@@ -10,7 +10,7 @@
 class PipelineDebug {
 public:
     using Clock = std::chrono::steady_clock;
-    enum Stage { Transform, Diff, Roi, VehicleCluster, Tracking, BlockCluster, Detection, Publish, Count };
+    enum Stage { Transform, Diff, Roi, Geometry, VehicleCluster, Tracking, BlockCluster, Detection, Publish, Count };
 
     // 从节点读取 debug.* 开关和日志周期，所有开关只在启动时读取。
     explicit PipelineDebug(rclcpp::Node& node);

@@ -65,9 +65,9 @@ bool PipelineDebug::finishFrame(const TrackerDebug& info) {
             value /= frames_;
             total += value;
         }
-        RCLCPP_INFO(logger_, "耗时(ms) %zu 帧均值 转换补偿=%.3f 差分=%.3f ROI=%.3f 车辆聚类分类=%.3f "
+        RCLCPP_INFO(logger_, "耗时(ms) %zu 帧均值 转换补偿=%.3f 差分=%.3f ROI=%.3f 几何=%.3f 车辆聚类分类=%.3f "
                     "Tracker=%.3f 块聚类=%.3f 块检测=%.3f 发布显示=%.3f 总计=%.3f 整帧峰值=%.3f",
-                    frames_, sum_ms_[Transform], sum_ms_[Diff], sum_ms_[Roi], sum_ms_[VehicleCluster],
+                    frames_, sum_ms_[Transform], sum_ms_[Diff], sum_ms_[Roi], sum_ms_[Geometry], sum_ms_[VehicleCluster],
                     sum_ms_[Tracking], sum_ms_[BlockCluster], sum_ms_[Detection], sum_ms_[Publish], total, peak_ms_);
         sum_ms_.fill(0);
         frames_ = 0;

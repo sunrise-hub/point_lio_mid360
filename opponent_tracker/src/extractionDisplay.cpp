@@ -40,6 +40,7 @@ ExtractionDisplay::ExtractionDisplay(rclcpp::Node& node) {
     background_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/background", qos);
     dilation_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/dilation_removed", qos);
     diff_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/bg_diff", qos);
+    geometry_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/geometry_removed", qos);
     roi_pub_ = node.create_publisher<CloudMsg>("opponent_tracker/roi", qos);
     clusters_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/clusters", qos);
     tracks_pub_ = node.create_publisher<MarkerArray>("opponent_tracker/tracks", qos);
@@ -110,6 +111,14 @@ std::size_t ExtractionDisplay::publishPrior(const CloudT::ConstPtr& prior, doubl
 
 bool ExtractionDisplay::showDilationRemoved() const {
     return dilation_pub_->get_subscription_count() != 0;
+}
+
+bool ExtractionDisplay::showGeometryRemoved() const {
+    return geometry_pub_->get_subscription_count() != 0;
+}
+
+void ExtractionDisplay::publishGeometryRemoved(const std_msgs::msg::Header& header, const CloudT& removed) {
+    publishCloud(geometry_pub_, header, removed);
 }
 
 bool ExtractionDisplay::showBackground() const {

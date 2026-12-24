@@ -56,6 +56,7 @@
 #include "priorMap.hpp"
 #include "cloudExtraction.hpp"
 #include "fieldRegions.hpp"
+#include "geometry/fieldGeometry.hpp"
 #include "vehicleTracker.hpp"
 #include "extractionDisplay.hpp"
 #include "pipelineDebug.hpp"
@@ -65,6 +66,7 @@ public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
         debug_(*this), tracker_(readTrackerConfig()),
         is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_),
+        geometry_(readGeometryConfig(), field_.bounds(), field_.l1Bounds()),
         block_detector_(field_.ownTransfer(), field_.transferSurfaceZ(), readBlockConfig()) {
         //声明参数并存到成员
         publish_hz_=this->declare_parameter<double>("publish_hz",40.0);
@@ -132,6 +134,7 @@ private:
     VehicleTracker tracker_;
     const bool is_red_;
     const FieldRegions field_;
+    const FieldGeometry geometry_;
     const BlockDetector block_detector_;
     ClusterConfig vehicle_cluster_, block_cluster_;
     std::optional<rclcpp::Time> last_node_time_;
@@ -196,6 +199,25 @@ private:
         return config;
     }
 
+    // 几何门限相互独立，搜索范围只决定去哪里拟合，不直接决定删点宽度。
+    GeometryConfig readGeometryConfig() {
+        GeometryConfig c;
+        c.enabled = declare_parameter("extraction.geometry.enabled", c.enabled);
+        c.l1_z = declare_parameter("extraction.geometry.l1_z", c.l1_z);
+        c.l2_z = declare_parameter("extraction.geometry.l2_z", c.l2_z);
+        c.l2_half_size = declare_parameter("extraction.geometry.l2_half_size", c.l2_half_size);
+        c.floor_search = declare_parameter("extraction.geometry.floor_search", c.floor_search);
+        c.floor_tolerance = declare_parameter("extraction.geometry.floor_tolerance", c.floor_tolerance);
+        c.max_tilt_deg = declare_parameter("extraction.geometry.max_tilt_deg", c.max_tilt_deg);
+        c.wall_search = declare_parameter("extraction.geometry.wall_search", c.wall_search);
+        c.wall_tolerance = declare_parameter("extraction.geometry.wall_tolerance", c.wall_tolerance);
+        c.max_yaw_deg = declare_parameter("extraction.geometry.max_yaw_deg", c.max_yaw_deg);
+        c.min_wall_span = declare_parameter("extraction.geometry.min_wall_span", c.min_wall_span);
+        RCLCPP_INFO(get_logger(), "车辆局部几何配准%s，台面/侧壁容差 %.3f/%.3f m",
+                    c.enabled ? "开启" : "关闭", c.floor_tolerance, c.wall_tolerance);
+        return c;
+    }
+
     // 读取块高度门限和台面可见性参数，单位为米和比例。
     BlockDetectorConfig readBlockConfig() {
         BlockDetectorConfig config;
@@ -245,6 +267,11 @@ private:
         debug_.mark(PipelineDebug::Diff);
         const auto roi = field_.roiProcess(*diff_cloud, block_detector_.minPointZ());
         debug_.mark(PipelineDebug::Roi);
+        // 用差分前的充分观测拟合，只删除车辆分支的残留。传递区和原始 map 坐标不变。
+        CloudT removed;
+        const bool show_geometry = display_ && display_->showGeometryRemoved();
+        const auto geometry = geometry_.filter(*cloud_ptr, *roi.vehicles, show_geometry ? &removed : nullptr);
+        debug_.mark(PipelineDebug::Geometry);
         // 全场车辆只聚类一次，连通域确定后再按簇中心划分区域和 ID。
         auto clusters = extractor_->clustering(roi.vehicles, field_.bounds(), vehicle_cluster_);
         field_.setClusterId(clusters);
@@ -262,6 +289,7 @@ private:
         debug_.mark(PipelineDebug::Detection);
         publishTransfer(map_header, result);
         if (display_) {
+            if (show_geometry) display_->publishGeometryRemoved(map_header, removed);
             display_->publish(map_header, *cloud_ptr, *diff_cloud, background, dilation_removed,
                               *roi.vehicles, clusters, info);
             if (debug_.transfer) {
@@ -269,6 +297,10 @@ private:
             }
         }
         if (!debug_.finishFrame(info)) return;
+        RCLCPP_INFO(get_logger(),
+            "局部配准 台面=%d 删除=%zu 最大高度差=%.3f m 侧壁段=%d 删除=%zu 最大截距差=%.3f m 最大偏角=%.2f°",
+            geometry.floors, geometry.floor_points, geometry.max_height_error, geometry.walls,
+            geometry.wall_points, geometry.max_wall_shift, geometry.max_yaw_deg);
         RCLCPP_INFO(get_logger(),
             "车身剔除 %zu,当前帧 %zu,差分保留 %zu,车辆 ROI %zu,车辆候选簇 %zu,己方传递区 %zu 点,%s",
             self_points, cloud_ptr->size(), diff_cloud->size(), roi.vehicles->size(), clusters.size(),

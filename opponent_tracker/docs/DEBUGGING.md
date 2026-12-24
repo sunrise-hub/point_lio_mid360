@@ -2,7 +2,7 @@
 
 适用环境为本工作区的 ROS 2 Humble、MID-360 和 Point-LIO。以下数值取自 [tracker.yaml](../config/tracker.yaml)，显示配置见 [tracker.rviz](../config/tracker.rviz)。现场以实际加载的参数为准。距离用 m，时间用 s，另有标注的除外。
 
-**现场先找目标第一次消失的环节。** 车辆依次看 `02 → 04 → 05 → 06 → 07`，己方传递区看 `02 → 04 → 08 → 09`。`01` 用于核对地图，`03` 用于找被差分删掉的点。台面可见性直接查 `02` 对应的点云。
+**现场先找目标第一次消失的环节。** 车辆依次看 `02 → 04 → 05 → 06 → 07`，己方传递区看 `02 → 04 → 08 → 09`。`01` 用于核对地图，`03` 用于找被差分删掉的点，`04b` 显示分流后被局部几何过滤删掉的车辆分支点。台面可见性直接查 `02` 对应的点云。
 
 | 现场现象 | 先看哪里 |
 |---|---|
@@ -40,7 +40,30 @@ source install/setup.bash
 
 ### 1.1 实车启动顺序
 
-先确认己方 BR 的启动位置、朝向和定位配置。当前 [定位启动文件](../../tr_dt35_pointlio/launch/tr_dt35_bringup.launch.py) 中 `START_LIVOX=False`、`START_POINT_LIO=False`、`PUBLISH_TF=True`。以下四条命令各占一个终端。已有上游运行时跳过对应步骤，避免重复发布。
+先确认己方 BR 的启动位置、朝向和定位配置。[BR 定位](../../br_dt35_pointlio/launch/br_dt35_bringup.launch.py) 默认从内侧格启动，蓝方中心为 `(-5.15, -4.35)` m。[TR 定位](../../tr_dt35_pointlio/launch/tr_dt35_bringup.launch.py) 默认从贴围栏的角落格启动，蓝方中心为 `(-5.15, -5.15)` m。两包的重试区和融合区也有区别。实车按车型选择定位包，并核对实际摆放位置。两个包都会发布 `map → base_link`，只运行一套。
+
+**整车一键启动**。首次使用需先构建所选的定位包，例如 `colcon build --packages-up-to br_dt35_pointlio opponent_tracker`。两个入口执行同一份 [启动脚本](../../start.bash)，以下命令只选一条，避免重复启动。
+
+```bash
+~/point_lio/start.bash                          # 默认 BR，关闭 RViz 窗口
+TRACKER_RVIZ=true ~/point_lio/src/start.bash    # BR 和跟踪器 RViz
+DT35_MODEL=tr ~/point_lio/src/start.bash        # 复现 TR 启动格和相应融合规则
+```
+
+图形桌面依次打开 Livox、Point-LIO、定位、跟踪器、[定位监视器](../tools/localization_monitor.py) 五个终端。前两次等待各 3 秒，可设 `STARTUP_DELAY`。跟踪器显式读取源码 `config/tracker.yaml`。退出时逐个终端按 Ctrl+C。无图形终端时自动关闭 RViz，前四路日志写入 `~/ros2_logs/时间戳/`，在监视终端按 Ctrl+C 停止整组。
+
+**只看定位**。上游已启动时，加载环境后运行 `python3 ~/point_lio/src/opponent_tracker/tools/localization_monitor.py br`，使用 TR 时末尾改为 `tr`。终端每秒最多刷新 5 次，显示每路最近收到的值，超过 1 秒无新消息标为断流。各行接收时间独立，不宜直接相减。
+
+| 话题 | 读数含义 |
+|---|---|
+| `/aft_mapped_to_init` | Point-LIO 的 `camera_init` 系 IMU 位置和四元数换算的 yaw |
+| `/global/chassis_odom` | 定位包最终的 `map` 系底盘 XYZ 和底盘 X 轴 yaw，车头沿底盘 +Y，航向为 yaw 加 90° 后归一化。即使本帧未触发 DT35 纠偏，仍可有此输出 |
+| `/dt35/ranges` | 原始通道 0～7，米换算为毫米。缺失或无效值显示 `--`。当前定位只启用 4～7 路 |
+| `/dt35/pose` | DT35 解算区域、有效性和原因，`yaw_fixed=true` 表示沿用雷达航向，仅解算 XY |
+
+BR 蓝方地面启动格与原 TR 角落格的 Y 坐标相差 **0.80 m**。BR 蓝方重试区中心在 L1 的 `(2.65, -1.85)` m，`br_fusion` 只覆盖 L1 局部区域。上台后不能假设 DT35 始终有新的纠偏。详见 [场地配置](../../br_dt35_pointlio/config/field_layout.yaml)。
+
+**分别启动**。两套启动文件当前均配置 `START_LIVOX=False`、`START_POINT_LIO=False`、`PUBLISH_TF=True`。以下四条命令各占一个终端。已有上游运行时跳过对应步骤，避免重复发布。
 
 ```bash
 # 终端 1，雷达驱动
@@ -49,8 +72,10 @@ ros2 launch livox_ros_driver2 msg_MID360_launch.py
 # 终端 2，Point-LIO
 ros2 launch point_lio mapping_mid360.launch.py rviz:=false
 
-# 终端 3，场地定位和 map → base_link
-ros2 launch tr_dt35_pointlio tr_dt35_bringup.launch.py
+# 终端 3，BR 场地定位和 map → base_link
+ros2 launch br_dt35_pointlio br_dt35_bringup.launch.py
+# 复现以前使用 TR 定位的测试时，改用下面这条命令
+# ros2 launch tr_dt35_pointlio tr_dt35_bringup.launch.py
 
 # 终端 4，跟踪、传递区检测和 RViz，直接读取源码 YAML 并保存终端输出
 mkdir -p ~/point_lio/tracker_logs
@@ -70,10 +95,10 @@ ros2 launch opponent_tracker tracker.launch.py rviz:=true \
 
 ```text 
 RViz 先验地图 1543721 → 61213 点，显示体素 0.050 m
-点云提取器已初始化，己方蓝方，差分体素 0.050 m，背景膨胀 1 格，车辆栅格 0.070 m，块栅格 0.040 m
+点云提取器已初始化，己方蓝方，差分体素 0.050 m，背景膨胀 2 格，车辆栅格 0.070 m，块栅格 0.040 m
 车辆聚类：每格至少 1 点，至少 3 个连通格，整簇至少 10 点
 逐点运动补偿已开启，里程计 /aft_mapped_to_init
-订阅 /cloud_registered_body，IMU 在 base_link 中的位置 (0.20610, 0.10008, 0.00288) m
+订阅 /cloud_registered_body，IMU 在 base_link 中的位置 (0.20580, 0.10023, 0.00288) m
 ```
 
 这些日志只能确认初始化完成。看到点云摘要或 `/transfer_zone` 帧时间递增，才能确认点云走过了转换和检测。出现 `load prior map failed` 或 `prior map empty` 时检查 PCD 路径和内容。参数校验失败会输出 `FATAL` 并结束进程，先看该行指出的参数。
@@ -81,12 +106,15 @@ RViz 先验地图 1543721 → 61213 点，显示体素 0.050 m
 ```bash
 ros2 pkg prefix --share opponent_tracker
 ros2 node info /vehicle_tracker_node
+ros2 param get /chassis_odom_global mount_yaw_deg
+ros2 param get /vehicle_tracker_node body_transform.mount_rpy_deg
 ros2 param get /vehicle_tracker_node isRed
 ros2 param get /vehicle_tracker_node prior_map_path
 ros2 param get /vehicle_tracker_node debug.prior_voxel_size
 ros2 param get /vehicle_tracker_node motion_undistortion.enabled
 ros2 param get /vehicle_tracker_node extraction.voxel_size
 ros2 param get /vehicle_tracker_node extraction.background_dilation
+ros2 param get /vehicle_tracker_node extraction.geometry.enabled
 ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.grid_size
 ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_grid_points
 ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_grid_nums
@@ -94,6 +122,8 @@ ros2 param get /vehicle_tracker_node extraction.vehicle_cluster.min_cluster_poin
 ros2 param get /vehicle_tracker_node extraction.block_cluster.grid_size
 ros2 param dump /vehicle_tracker_node
 ```
+
+定位的 `mount_yaw_deg` 与跟踪器 `body_transform.mount_rpy_deg` 的第三项都应为 `90.55`°。代码内部已处理轴系转换。检查 L1 定位时，若 `/dt35/pose` 中 `yaw_fixed` 为 `true`，该次解沿用了雷达航向，`valid=true` 不能说明已修正航向。
 
 若改成 `0.02` 却看到 `0.5`，先核对完整参数名。`extraction.voxel_size` 控制本包三维差分，两个 `grid_size` 控制二维聚类，Point-LIO 的 `filter_size_surf` 等属于另一节点。再查工作区、启动覆盖项、YAML 根键 `vehicle_tracker_node.ros__parameters` 和是否存在重名节点。
 
@@ -142,6 +172,7 @@ body_transform          固定 base_link ← body ────────┘→
 
 ```bash
 ros2 topic info /cloud_registered_body -v
+ros2 param get /laserMapping point_filter_num
 ros2 topic echo /cloud_registered_body --once --field header --qos-reliability best_effort
 ros2 topic echo /cloud_registered_body --once --field fields --qos-reliability best_effort
 ros2 topic echo /aft_mapped_to_init --once --no-arr --qos-reliability best_effort
@@ -158,6 +189,8 @@ ros2 topic hz /transfer_zone --window 50
 | TF `map ← base_link` | 能在点云帧尾时刻查询到底盘位姿 | 当前来源为 `laser_ctrl`。`tf2_echo` 能看到最新变换，也可能查不到某个历史帧，仍需查超时警告 |
 
 `/transfer_zone` 每成功处理一帧发一次，即使为 `UNKNOWN` 也发布。它适合拿来和输入频率比较。`/tracked_vehicles` 独立定时发布，空数组也会发，单看 40 Hz 无法判断点云是否正常。
+
+**`/cloud_registered_body` 不是雷达原始全量点云。** 当前 [MID-360 启动配置](../../9000_point_lio_ros2_Mid-360/launch/mapping_mid360.launch.py) 设置 `point_filter_num=3`。[Livox 预处理](../../9000_point_lio_ros2_Mid-360/src/preprocess.cpp) 在线号、标签检查后每 3 点取 1 点，再检查盲区和坐标变化，所以不能按原始点数精确除以 3。[body 发布函数](../../9000_point_lio_ros2_Mid-360/src/laserMapping.cpp) 使用 `feats_undistort`，不是定位用的 `feats_down_body`，没有再经过 `filter_size_surf=0.5` 的体素滤波。跟踪器的 `debug.prior_voxel_size` 只影响先验图显示，不影响当前帧。
 
 ### 2.2 帧头、帧尾和逐点时间
 
@@ -220,7 +253,7 @@ T_map_body(end) = T_map_base(end) × T_base_body
 
 | 参数 | 当前值 | 含义 |
 |---|---|---|
-| `body_transform.mount_rpy_deg` | `[0.0, 0.0, 91.3]` | 安装角，代码内已有 yaw 减 90° 的轴向转换 |
+| `body_transform.mount_rpy_deg` | `[0.0, 0.0, 90.55]` | 安装角，代码内已有 yaw 减 90° 的轴向转换 |
 | `body_transform.lidar_xyz` | `[0.194577, 0.077044, 0.047]` | 雷达原点在底盘系的位置 |
 | `body_transform.trim_xyz` | `[-0.011, -0.02329, 0.04412]` | 雷达原点在 IMU 系的位置，和上两项一起决定固定变换 |
 | `body_transform.tf_wait_ms` | `200` | 点云到达后，等待帧尾里程计和 TF 共用的时限 |
@@ -269,7 +302,8 @@ T_map_body(end) = T_map_base(end) × T_base_body
 | 03 | `background` | **关** | 红色，全部被差分剔除的背景点，包含 03b |
 | 03b | `dilation_removed` | **关** | 紫色，仅落入膨胀新增体素的点，检查贴墙目标和台面上的块是否被误删 |
 | 04 | `bg_diff` | 开 | 绿色，膨胀差分后保留的有限点，车辆和块共同使用，尚未分流 |
-| 05 | `roi` | **关** | 蓝色，车辆分支进入栅格之前的点，已剔除两侧传递区 |
+| 04b | `geometry_removed` | **关** | 橙色，车辆分支中与本帧拟合台面或侧壁吻合的点 |
+| 05 | `roi` | **关** | 蓝色，车辆分支经过区域剔除和局部几何过滤后，实际送入聚类的点 |
 | 06 | `clusters` | 开 | 车辆簇彩色点和 `#序号 分类 (点数)` 标签，含未分类簇 |
 | 07 | `tracks` | 开 | 紫红圆点与 `TR_SELF  100 ms` 等标签，位置来自决策快照，时间为距上次有效观测的年龄 |
 | 08 | `transfer_roi` | 开 | 青色，己方传递区内通过高度筛选的差分点 |
@@ -325,11 +359,11 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 | 02 有目标，03 也看见目标，04 缺失 | 检查先验图是否录进目标、目标是否贴墙或贴地。单独试小一点的 `extraction.voxel_size` |
 | 04 留下大面积固定竖墙 | 先查 01 是否覆盖此处、01 与 02 是否在 XY/Z 上重合，再检查定位漂移、运动畸变和格边界 |
 | 04 有大量零碎静态残点 | 在对齐可靠后可试增大体素，观察背景减少的同时是否误删靠近背景的目标 |
-| 04 有目标，05 没有 | 查 ROI 几何和 08，确认是否进入传递区分支 |
+| 04 有目标，05 没有 | 查 04b、剔除矩形和 08，确认是几何过滤、区域剔除还是进入传递区分支 |
 
-随包 YAML 使用 `extraction.voxel_size=0.05` 和 `extraction.background_dilation=1`。一圈覆盖原格和 26 个相邻格，沿每轴向两侧各扩一格，实际容差随点在格内的位置变化。可选 0、1、2 格，旧 YAML 缺少该参数时按 0 处理。两个聚类栅格保持各自的配置。
+随包 YAML 使用 `extraction.voxel_size=0.05` 和 `extraction.background_dilation=2`。两圈沿每轴向两侧各扩两格，实际容差随点在格内的位置变化。可选 0、1、2 格，旧 YAML 缺少该参数时按 0 处理。两个聚类栅格保持各自的配置。
 
-同段回放时先用 `ros2 launch opponent_tracker tracker.launch.py rviz:=true background_dilation:=0` 查看同格差分，重启改为 `background_dilation:=1`。单开 03b 看地面、台阶边缘和贴近台面的块。03b 是 03 的子集，不能重复计数。若目标在 03b 中大量出现，比较 05 和 08 的保留点数。传递区判空的台面覆盖率仍取 02。
+同段回放时先用 `ros2 launch opponent_tracker tracker.launch.py rviz:=true background_dilation:=0` 查看同格差分，重启后依次试 `background_dilation:=1`、`background_dilation:=2`。单开 03b 看地面、台阶边缘和贴近台面的块。03b 是 03 的子集，不能重复计数。若目标在 03b 中大量出现，比较 05 和 08 的保留点数。传递区判空的台面覆盖率仍取 02。
 
 <a id="cluster"></a>
 ## 5. ROI 分流、车辆聚类和 ID 分类
@@ -340,7 +374,24 @@ __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 
 1. **己方传递区**。达到 `surface_z + min_height` 的点进入 08，其他点丢弃。这里已结束分流，车辆的 Z 上限和 14 个剔除区不会再应用到此分支。
 2. **对方传递区**。直接剔除，不做块检测。
-3. **车辆分支**。保留 `0.1 ≤ z ≤ 2.0` 且不在 `extraction.exclude` 的点进入 05。14 个剔除矩形包括两侧储存区、南北公共区、4 个 L1、2 个 L1 共享区和 4 个 L2，坐标见 [YAML](../config/tracker.yaml)。
+3. **车辆分支**。保留 `0.1 ≤ z ≤ 2.0` 且不在 `extraction.exclude` 的点，再做局部几何过滤，剩余点进入 05。14 个剔除矩形包括两侧储存区、南北公共区、4 个 L1、2 个 L1 共享区和 4 个 L2，坐标见 [YAML](../config/tracker.yaml)。
+
+#### 车辆局部几何过滤和 04b
+
+[FieldGeometry](../src/geometry/fieldGeometry.cpp) 每帧用 **02 差分前** 的点找场地面，再从车辆分支中剔除贴合这些面的点。拟合缺少足够支持时跳过该面，不沿用上一帧。保留点的坐标不变，定位 TF、传递区、已被差分删除的点都不受这一步影响。以下为 `extraction.geometry` 试验初值。
+
+- **侧壁**。在 L1、L2 各四条边附近搜索，允许截距偏移 0.60 m、偏航 7°。连续跨度至少 1.20 m，多处要有高低回波。只在观测墙段和观测高度内，删除离墙面不超过 **4.5 cm** 的点。
+- **台面**。按可见侧壁修正取样边界。地面、L1、L2 分别在标称高度 0、0.60、0.90 m 上下 0.18 m 内找面，允许倾斜 3°。只在观测覆盖范围内，删除离面不超过 **3.5 cm** 的点。倾斜过大或可见范围很小会跳过。
+
+短段回放中的一帧日志如下。
+
+```text
+局部配准 台面=0 删除=0 最大高度差=0.000 m 侧壁段=1 删除=106 最大截距差=0.474 m 最大偏角=4.70°
+```
+
+这里没有拟合出可信台面，侧壁通过了一段。0.474 m 是拟合直线相对先验的截距差，不能直接作为底盘位置误差。若长期偏差很大，优先查启动格、车头朝向、安装角和定位状态。**搜索范围只决定去哪找墙**，加大删除厚度会让贴墙的车身和腿部更容易丢点。
+
+复测时先看空场，再让目标停在台阶旁、沿墙移动。一起打开 04b、05、06，隐藏 04，检查墙是否集中落在 04b、目标是否在 05 连续保留以及 06 是否成功分簇。`04b + 05` 可还原本帧几何过滤前的车辆 ROI。将源码 YAML 的 `extraction.geometry.enabled` 改为 `false` 后只重启跟踪器，可回放同一段数据做对照。旧配置缺少该参数时默认关闭。有人经过时，候选簇数量变化不能直接解释为误检率变化。
 
 ### 5.2 从 05 到 06，从 08 到 09
 
@@ -524,16 +575,17 @@ positions:
 <a id="timing"></a>
 ## 8. 分阶段耗时与发布抖动
 
-以下是 92 个模拟输入点的一帧日志，只演示读法，不能用作实车性能基准。
+以下为录包短段回放的一个统计窗口，实际运行耗时随机器负载和点数变化。
 
 ```text
-耗时(ms) 1 帧均值 转换补偿=0.032 差分=0.005 ROI=0.003 车辆聚类分类=3.024 Tracker=0.004 块聚类=0.000 块检测=0.001 发布显示=0.034 总计=3.105 整帧峰值=3.105
+耗时(ms) 14 帧均值 转换补偿=1.399 差分=0.558 ROI=0.081 几何=0.471 车辆聚类分类=0.483 Tracker=0.012 块聚类=0.000 块检测=0.020 发布显示=0.250 总计=3.274 整帧峰值=6.592
 ```
 
 | 字段 | 实际计时范围 |
 |---|---|
 | 转换补偿 | 从 TF 可用后开始，含 ROS 到 PCL 转换、逐点补偿或整帧变换，到进入 map 点云回调 |
 | 差分、ROI | 背景体素查询和可选背景收集，随后场地分流 |
+| 几何 | 从差分前点云拟合场地面、清理车辆分支，按需收集 04b |
 | 车辆聚类分类、Tracker | 车辆栅格和连通域、ID 分类，随后时间检查、轨迹初始化或预测与关联更新 |
 | 块聚类、块检测 | 己方局部栅格聚类，随后三态判断及必要的台面检查。开启完整覆盖率会增加一次有簇帧的台面扫描 |
 | 发布显示 | `/transfer_zone` 发布和本帧点云、簇、传递区标记的生成与发布 |
@@ -555,7 +607,35 @@ ros2 topic hz /cloud_registered_body --window 50
 <a id="record"></a>
 ## 9. 录制、回放和复测
 
-### 9.1 保存现场输入和参数
+### 9.1 现场一键录制（推荐）
+
+按第 1 节启动雷达、定位和跟踪，等输出稳定。要保存中间图层，确认 `debug.enabled`、`debug.rviz` 为 `true`，传递区图层还需要 `debug.transfer=true`。**可以不开 RViz 窗口**。在另一个已加载第 1 节环境的终端执行：
+
+```bash
+python3 ~/point_lio/src/opponent_tracker/tools/record_test.py \
+  --seconds 60 --note '蓝方，B 位置，先静止再从近到远移动'
+```
+
+脚本先读取运行参数，再启动录包。看到 `Recording...` 和所需话题的 `Subscribed to topic` 后，先静止几秒再做动作。默认按时间录 60 秒，10 Hz 时约 600 帧，发现话题和丢帧会影响实际数量。录制中可按一次 `Ctrl+C` 提前结束，等写盘和汇总完成。订阅调试图层会增加发布和写盘开销，建议每分钟预留至少 1 GB 空间，画图只在录完后执行。
+
+**整场连续采集**：将 `--seconds` 设为 `0`，保持终端打开，结束时按一次 `Ctrl+C`。例如每隔至少 0.5 秒选一帧做分析：
+
+```bash
+python3 ~/point_lio/src/opponent_tracker/tools/record_test.py \
+  --seconds 0 --sample-ms 500 --note '蓝方，空场→B 位置静止→移动→两车交会'
+```
+
+录制器约每 1 GiB 分一个 `.db3` 文件，不循环覆盖。每分钟打印累计时长、已写大小和分区剩余空间；每 2 秒检查一次可用空间，降至 5 GiB 或以下时停止录制并汇总。分卷不会减少总占用，可用 `--output` 指向空间更大的磁盘。回放时使用整个 `input/`，不要把单个分卷当作独立录包。长录包结束后汇总需要时间，看到写盘完成前不要关终端。
+
+每次新建 `~/point_lio/tracker_logs/日期_时间_微秒/`，可用 `--output` 更换父目录。等终端打印 `已保存` 后，检查各话题消息数和每帧点数中位数：
+
+- `input/`：rosbag2，含 `/livox/lidar`、`/livox/imu`、`/cloud_registered_body`、`/aft_mapped_to_init`、TF、下列 CSV 对应的中间点云、簇和轨迹标记、传递区标记及两个决策话题。录包器不额外抽点。
+- `frames.csv`：按帧尾 `end_ns` 对齐 `body`、`current`、`dilation_removed`、`bg_diff`、`geometry_removed`、`roi`、`transfer_roi` 点数。空白表示缺消息，`0` 表示收到了空云。原始 Livox 使用帧头时间，只存入录包，不按相同时间戳强行配对。
+- `samples.csv`：从有 `body` 消息的帧中按帧尾时间筛选，默认相邻样本至少间隔 `500 ms`，`--sample-ms 1000` 表示至少 1 秒。只按时间抽取索引和点数，不按场景相似度去重，也不删原包里的点云。分析单帧检测先看这份清单，复查短时漏检、跟踪和运动补偿要回放连续帧。
+- `overview.png`：从 `current` 中均匀选取最多九帧，按高度着色的 map 俯视图。没有 `current` 时不生成，其他帧仍可从录包中读取。
+- `note.txt`、源码 `tracker.yaml`、实际参数 `actual_params.yaml` 和 `point_lio_params.yaml`、先验图 `prior.pcd`。参数或地图读取失败会告警，请手动补存。终端日志仍按第 1 节保留。
+
+**只保存跟踪器输入的手动方法**（不含原始雷达和中间图层）：
 
 在另一个已加载环境的终端中执行。录制开始后先保持几秒稳定观测，给里程计和 TF 留出历史，再做动作。结束用 `Ctrl+C` 停止录制。
 
@@ -588,10 +668,11 @@ run="$HOME/point_lio/tracker_logs/替换为录制目录名"
 **回放终端 A**。当前 `tracker.launch.py` 没有 `use_sim_time` 启动参数。下面直接运行节点并开启仿真时间，避免用系统当前时间外推历史点云。按 `actual_params.yaml` 核对并恢复当时的阵营、体素和地图路径。
 
 ```bash
+prior="$run/prior.pcd"  # 若未复制，替换为现场使用的地图路径
 ros2 run opponent_tracker opponent_tracker --ros-args \
-  --params-file "$run/tracker.yaml" \
+  --params-file "$run/actual_params.yaml" \
   -p use_sim_time:=true \
-  -p prior_map_path:="$(ros2 pkg prefix --share opponent_tracker)/maps/XYZI.pcd"
+  -p prior_map_path:="$prior"
 ```
 
 **回放终端 B**。需要观察画面时启动 RViz，也使用仿真时间。
