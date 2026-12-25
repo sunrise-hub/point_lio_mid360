@@ -27,6 +27,24 @@ CloudT::Ptr makeMap() {
     return map;
 }
 
+TEST(Extraction, TowerMarginOnlyChangesVehicleRoi) {
+    const Rect tower(-1.5f, -1.5f, -1, -1);
+    auto config = makeFieldConfig();
+    CloudT frame;
+    for (float y : {-1.53f, -1.56f, -3.2f}) frame.push_back(pcl::PointXYZI(-1.25f, y, 1, 0));
+    config.exclude[0] = FieldRegions::towerExclusion(tower, 0);
+    EXPECT_EQ(FieldRegions(config, false).roiProcess(frame, block_min_z).vehicles->size(), 2u);
+    config.exclude[0] = FieldRegions::towerExclusion(tower, 0.05);
+    FieldRegions field(config, false);
+    const auto roi = field.roiProcess(frame, block_min_z);
+    ASSERT_EQ(roi.vehicles->size(), 1u);
+    EXPECT_FLOAT_EQ(roi.vehicles->front().y, -1.56f);
+    EXPECT_EQ(roi.transfer->size(), 1u);
+    EXPECT_EQ(field.vehicleIdAt(-1.25, -1.53), vehicle_ids::BR_OTHER);
+    EXPECT_THROW(FieldRegions::towerExclusion(tower, -0.1), std::invalid_argument);
+    EXPECT_THROW(FieldRegions::towerExclusion(tower, NAN), std::invalid_argument);
+}
+
 TEST(Extraction, DisplayHeightWeightsEachPointEquallyAcrossCells) {
     cloudExtraction extractor(makeMap(), 0.05);
     auto frame = std::make_shared<CloudT>();

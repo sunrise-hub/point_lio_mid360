@@ -254,6 +254,149 @@ TEST(VehicleTracker, BoundaryClearsOnlyCrossingIdAtFrameOrTimerEvenWhenHidden) {
     }
 }
 
+// 先把主轨在原点观测稳定，让远处的候选无法直接通过马氏门控。
+VehicleTracker stableTrack(TrackerConfig config = {}) {
+    VehicleTracker tracker(config);
+    for (int i = 0; i <= 30; ++i) tracker.update({observation(0)}, 0.1 * i);
+    return tracker;
+}
+
+TEST(VehicleTracker, StationaryPublishesUntilUniqueMovingCandidateTakesOver) {
+    auto tracker = stableTrack();
+    TrackerDebug debug;
+    const auto& d = debug.tracks[0];
+    for (int i = 0; i <= 6; ++i) {
+        auto moving = observation(2 + i * 0.06f);
+        moving.mean_z = 1.2f;
+        const double t = 3.1 + 0.1 * i;
+        tracker.update({moving, observation(0)}, t, &debug);
+        if (i < 6) {
+            EXPECT_TRUE(d.stationary);
+            EXPECT_EQ(d.step, TrackStep::Updated);
+            EXPECT_DOUBLE_EQ(tracker.snapshot(t).at(0).x, 0);
+        }
+    }
+    EXPECT_EQ(d.step, TrackStep::ReplacedStatic);
+    EXPECT_TRUE(d.has_moved);
+    EXPECT_FLOAT_EQ(d.matched_mean_z.value(), 1.2f);
+    EXPECT_NEAR(tracker.snapshot(3.8).at(0).x, 2.36, 1e-5);
+}
+
+TEST(VehicleTracker, MotionHistorySurvivesStopAndShortOcclusion) {
+    for (float step : {0.02f, 0.06f}) {
+        VehicleTracker tracker;
+        TrackerDebug debug;
+        for (int i = 0; i <= 20; ++i) tracker.update({observation(i * step)}, 0.1 * i, &debug);
+        ASSERT_TRUE(debug.tracks[0].has_moved);
+        for (int i = 21; i <= 55; ++i) tracker.update({observation(20 * step)}, 0.1 * i);
+        tracker.update({}, 5.6);
+        EXPECT_TRUE(tracker.snapshot(5.9).empty());
+        for (int i = 0; i < 32; ++i) {
+            tracker.update({observation(20 * step), observation(-2 - i * 0.06f)}, 6 + i * 0.1, &debug);
+            EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated);
+            EXPECT_TRUE(debug.tracks[0].has_moved);
+        }
+        EXPECT_NEAR(tracker.snapshot(9.1).at(0).x, 20 * step, 0.01);
+    }
+}
+
+TEST(VehicleTracker, RecoveryNeedsUniqueContinuousNearbyMotionAndResetsVelocity) {
+    for (bool log : {false, true}) {
+        auto tracker = stableTrack();
+        TrackerDebug debug;
+        tracker.update({observation(0), observation(0.55)}, 3.1);
+        for (int i = 1; i <= 6; ++i) {
+            auto c = observation(0.55f + i * 0.06f);
+            c.mean_z = 0.72f;
+            tracker.update({c}, 3.1 + i * 0.1, log ? &debug : nullptr);
+            if (i == 5) { EXPECT_TRUE(tracker.snapshot(3.6).empty()); }
+        }
+        if (log) {
+            EXPECT_EQ(debug.tracks[0].step, TrackStep::Recovered);
+            EXPECT_EQ(debug.tracks[0].missed, 0u);
+            EXPECT_FLOAT_EQ(debug.tracks[0].matched_mean_z.value(), 0.72f);
+        }
+        EXPECT_NEAR(tracker.snapshot(3.9).at(0).x, 0.91, 1e-5);
+    }
+}
+
+TEST(VehicleTracker, RejectsAmbiguousDistantInterruptedOrPreexistingBackups) {
+    enum Scenario { Two, Distant, Gap, Preexisting, Static, Jitter, NormalMatch };
+    for (auto scenario : {Two, Distant, Gap, Preexisting, Static, Jitter, NormalMatch}) {
+        SCOPED_TRACE(scenario);
+        TrackerConfig config;
+        config.candidate.stationary_time_s = 10;  // 只检查 B，排除 C 的影响。
+        auto tracker = stableTrack(config);
+        TrackerDebug debug;
+        if (scenario == Preexisting) tracker.update({observation(0), observation(0.5)}, 3.05);
+        for (int i = 0; i <= 7; ++i) {
+            float x = (scenario == Distant ? 0.72f : 0.5f) + 0.055f * i;
+            if (scenario == Static) x = 0.5f;
+            if (scenario == Jitter) x = 0.5f + 0.05f * i + (i % 2 ? 0.13f : 0);
+            std::vector<Cluster> frame{observation(x)};
+            if (scenario == Two) frame.push_back(observation(-x));
+            if (scenario == Gap && i == 3) frame.clear();
+            if (i == 0 || (scenario == NormalMatch && i == 6)) frame.push_back(observation(0));
+            tracker.update(frame, 3.1 + i * 0.1, &debug);
+            EXPECT_NE(debug.tracks[0].step, TrackStep::Recovered);
+            if (scenario == NormalMatch && i == 6) { EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated); }
+        }
+    }
+}
+
+TEST(VehicleTracker, NoRecoveryBeforePublicationStopsOrAfterReset) {
+    TrackerConfig config;
+    config.publish_timeout_s = 0.85;
+    auto tracker = stableTrack(config);
+    TrackerDebug debug;
+    for (int i = 1; i <= 8; ++i) {
+        tracker.update({observation(0.5f + 0.055f * i)}, 3 + 0.1 * i, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::Gated);
+    }
+    tracker.update({observation(1)}, 4.0, &debug);
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::First);
+    EXPECT_TRUE(tracker.snapshot(4.0).empty());
+}
+
+TEST(VehicleTracker, KnownSeparateStaticClusterCannotInheritPrediction) {
+    auto tracker = stableTrack();
+    TrackerDebug debug;
+    for (int i = 1; i <= 25; ++i)
+        tracker.update({observation(0), observation(0.38f, 0, 0.04f)}, 3 + 0.1 * i);
+    tracker.update({observation(0.38f, 0, 0.04f)}, 5.6, &debug);
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::StaticRejected);
+    EXPECT_EQ(debug.tracks[0].static_rejected, 1u);
+    EXPECT_DOUBLE_EQ(tracker.snapshot(5.6).at(0).x, 0);
+    tracker.update({observation(0)}, 5.7, &debug);
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated);
+}
+
+TEST(VehicleTracker, FormerlyStationaryTargetMayMoveWithoutLosingTrack) {
+    auto tracker = stableTrack();
+    TrackerDebug debug;
+    for (int i = 1; i <= 15; ++i) {
+        tracker.update({observation(i * 0.045f)}, 3.0 + 0.1 * i, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated);
+    }
+    EXPECT_TRUE(debug.tracks[0].has_moved);
+    EXPECT_FALSE(debug.tracks[0].stationary);
+    tracker.reset();
+    tracker.update({observation(0)}, 0.0, &debug);
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::First);
+    EXPECT_FALSE(debug.tracks[0].has_moved);
+}
+
+TEST(VehicleTracker, TwoMovingAlternativesCannotReplaceStationaryTarget) {
+    auto tracker = stableTrack();
+    TrackerDebug debug;
+    for (int i = 0; i < 12; ++i) {
+        const float x = 2 + i * 0.06f;
+        tracker.update({observation(x), observation(0), observation(-x)}, 3.1 + i * 0.1, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated);
+        EXPECT_TRUE(debug.tracks[0].stationary);
+    }
+}
+
 TEST(VehicleTracker, RejectsInvalidTimeouts) {
     TrackerConfig c;
     c.publish_timeout_s = 0;

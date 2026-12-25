@@ -14,7 +14,9 @@ VehicleTracker::VehicleTracker(TrackerConfig config, RegionLookup region)
     for (double value : {config.position_variance, config.velocity_variance, config.tentative_gate_m,
                          config.tentative_timeout_s, config.process_acceleration_std,
                          config.min_measurement_variance, config.max_measurement_variance,
-                         config.max_mahalanobis_distance, config.publish_timeout_s, config.reset_timeout_s}) {
+                         config.max_mahalanobis_distance, config.publish_timeout_s, config.reset_timeout_s,
+                         config.candidate.motion_distance_m, config.candidate.stationary_time_s,
+                         config.candidate.takeover_delay_s, config.candidate.takeover_origin_m}) {
         if (!std::isfinite(value) || value <= 0) {
             throw std::invalid_argument("跟踪参数必须为有限正数");
         }
@@ -75,23 +77,28 @@ TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Clu
                         config_.velocity_variance, config_.process_acceleration_std);
     track.last_update_s = time_s;
     // current 与 candidates 顺序相同，显示确认初始化的这一帧所选簇的高度。
-    if (debug) debug->matched_mean_z = candidates[match - current.data()]->mean_z;
+    const auto index = static_cast<std::size_t>(match - current.data());
+    track.history.accept(index, false, config_.candidate);
+    if (debug) debug->matched_mean_z = candidates[index]->mean_z;
     track.tentative_candidates.clear();
     return TrackStep::Initialized;
 }
 
 // 关联与更新 
-TrackStep VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates,
+TrackStep VehicleTracker::associateAndUpdate(Tracker& track, const std::vector<const Cluster*>& candidates,
                                              TrackDebug* debug) const {
     if (candidates.empty()) return TrackStep::NoCandidate;
+    auto& kf = track.kf;
     struct Candidate {
-        const Cluster* cluster;
+        std::size_t index;
         double rx, ry, d2;
     };
     std::vector<Candidate> filtered_clusters;
     filtered_clusters.reserve(candidates.size());
     bool valid_distance = false;
-    for (const auto* c : candidates) {
+    std::size_t rejected = 0;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto* c = candidates[i];
         // 簇内点并非独立的车辆中心观测，不直接除以点数。单面点云某轴方差可以为零；
         // 下限避免过度相信该轴，上限避免很分散的噪声簇凭借过大的 R 轻易通过门控。
         const double rx = std::clamp<double>(c->variance_x, config_.min_measurement_variance,config_.max_measurement_variance);
@@ -107,17 +114,43 @@ TrackStep VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector
         // 在门控之前记录最小值，所有候选被拒绝时也能看到离门限差多少。
         if (debug && (!debug->min_d2 || d2 < *debug->min_d2)) debug->min_d2 = d2;
         if (d2 <= config_.max_mahalanobis_distance) {
-            filtered_clusters.push_back({c, rx, ry, d2});
+            // 漏检后预测协方差会增大，不能顺势把旁边长期独立的固定物接到旧速度上。
+            if (track.history.independentStatic(i, config_.candidate)) ++rejected;
+            else filtered_clusters.push_back({i, rx, ry, d2});
         }
     }
-    if (debug) debug->passed = filtered_clusters.size();
-    if (filtered_clusters.empty()) return valid_distance ? TrackStep::Gated : TrackStep::InvalidDistance;
-    // 只保存指向本帧簇的指针，不复制点索引。更新与门控必须使用相同的 R。
+    if (debug) {
+        debug->passed = filtered_clusters.size() + rejected;
+        debug->static_rejected = rejected;
+    }
+    // A 默认沿用最小 d² 关联。先决定是否接管，再更新一次滤波器。
     const auto best = std::min_element(filtered_clusters.begin(), filtered_clusters.end(),
         [](const Candidate& a, const Candidate& b) { return a.d2 < b.d2; });
-    const bool updated = kf.update(best->cluster->mean_x, best->cluster->mean_y, kf.timestamp_s(), best->rx, best->ry);
-    if (updated && debug) debug->matched_mean_z = best->cluster->mean_z;
-    return updated ? TrackStep::Updated : TrackStep::UpdateFailed;
+    const bool missed = best == filtered_clusters.end();
+    const double now = kf.timestamp_s();
+    const bool recover = missed && valid_distance && track.missed_frames + 1 >= 5 &&
+        now >= track.last_update_s + std::max(config_.publish_timeout_s, config_.candidate.takeover_delay_s);
+    const auto pos = kf.position();
+    const auto next = track.history.replacement(missed ? candidates.size() : best->index, recover,
+                                                pos.x(), pos.y(), config_.candidate);
+    if (next < candidates.size()) {
+        const auto* c = candidates[next];
+        // B/C 均用新簇重建，旧主轨的速度和协方差不能带过去。
+        kf.initialize(c->mean_x, c->mean_y, now, config_.position_variance,
+                      config_.velocity_variance, config_.process_acceleration_std);
+        track.history.accept(next, true, config_.candidate);
+        if (debug) debug->matched_mean_z = c->mean_z;
+        return missed ? TrackStep::Recovered : TrackStep::ReplacedStatic;
+    }
+    if (missed) {
+        if (rejected) return TrackStep::StaticRejected;
+        return valid_distance ? TrackStep::Gated : TrackStep::InvalidDistance;
+    }
+    const auto* c = candidates[best->index];
+    if (!kf.update(c->mean_x, c->mean_y, now, best->rx, best->ry)) return TrackStep::UpdateFailed;
+    track.history.accept(best->index, false, config_.candidate);
+    if (debug) debug->matched_mean_z = c->mean_z;
+    return TrackStep::Updated;
 }
 
 void VehicleTracker::resetIfExpired(std::size_t id, double time_s, TrackDebug* info) {
@@ -174,6 +207,7 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s,
             const auto pos = track.kf.position();
             resetIfOutside(id, pos.x(), pos.y(), info);
         }
+        track.history.update(candidates, time_s, config_.candidate);
         if (!track.kf.isInitialized()) {
             // 重置当帧的合法候选可作为第一次观测，仍需下一次确认。
             const auto step = initialize(track, candidates, time_s, info);
@@ -181,9 +215,9 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s,
             continue;
         }
 
-        const auto step = associateAndUpdate(track.kf, candidates, info);
+        const auto step = associateAndUpdate(track, candidates, info);
         if (info) info->step = step;
-        if (step == TrackStep::Updated) {
+        if (step == TrackStep::Updated || step == TrackStep::Recovered || step == TrackStep::ReplacedStatic) {
             // 地面区域绕过 L1，两个合法位置融合后也可能落入 L1。
             const auto pos = track.kf.position();
             if (resetIfOutside(id, pos.x(), pos.y(), info)) {
@@ -193,9 +227,13 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s,
             track.last_update_s = time_s;
             track.missed_frames = 0;
         } else {
-            ++track.missed_frames;  // 仅用于诊断，重置不依赖点云帧率。
+            ++track.missed_frames;  // B 需要连续漏检，超时重置仍只看时间。
         }
-        if (info) info->missed = track.missed_frames;
+        if (info) {
+            info->missed = track.missed_frames;
+            info->has_moved = track.history.hasMoved();
+            info->stationary = track.history.stationary(config_.candidate);
+        }
     }
 }
 

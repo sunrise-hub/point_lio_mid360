@@ -9,7 +9,7 @@
 /制作先验地图
 /lio_naver
 /tr_dt35_pointlio
-
+/br_dt35_pointlio
 # Local session notes and helper scripts.
 /*.md
 /clean_activity.py

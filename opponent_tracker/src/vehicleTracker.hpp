@@ -1,6 +1,6 @@
 #pragma once
 #include "kalmanFIlter.hpp"
-#include "cluster.hpp"
+#include "candidateManager.hpp"
 
 #include <array>
 #include <cstddef>
@@ -18,6 +18,7 @@ struct InitialCandidate {
 // 每个固定 ID 独立维护一条轨迹，是否已初始化以 kf.isInitialized() 为准。
 struct Tracker {
     KalmanFilter kf{};
+    CandidateManager history;
     std::size_t missed_frames = 0;
     double last_update_s = 0.0;  // 最近一次有效观测的时间，纯预测不刷新它
     std::vector<InitialCandidate> tentative_candidates;
@@ -34,7 +35,8 @@ struct TrackedTarget {
 // 单帧诊断与轨迹分开保存。初始化使用米制门限，已建立轨迹才计算马氏距离平方。
 enum class TrackStep {
     Ignored, Waiting, First, InitTimeout, InitTooFar, Initialized,
-    NoCandidate, PredictionFailed, InvalidDistance, Gated, UpdateFailed, Updated
+    NoCandidate, PredictionFailed, InvalidDistance, Gated, UpdateFailed, Updated,
+    Recovered, ReplacedStatic, StaticRejected
 };
 
 enum class TrackReset { Timeout, OutsideRegion };
@@ -42,6 +44,8 @@ enum class TrackReset { Timeout, OutsideRegion };
 struct TrackDebug {
     TrackStep step = TrackStep::Ignored;
     std::size_t candidates = 0, invalid = 0, passed = 0, missed = 0;
+    bool has_moved = false, stationary = false;
+    std::size_t static_rejected = 0;
     std::optional<double> min_d2;
     std::optional<float> matched_mean_z;  // 仅本帧成功初始化或更新时提供给 RViz
     std::optional<TrackReset> reset;
@@ -64,6 +68,7 @@ struct TrackerConfig {
     double max_mahalanobis_distance = 5.991;  // 马氏距离平方门限，并非米
     double publish_timeout_s = 0.35;  // 超过发布时限就隐藏该 ID，保留内部关联能力
     double reset_timeout_s = 1.0;     // 从最后一次成功观测算起，达到时限清空轨迹
+    CandidateConfig candidate;
 };
 
 // 输入 map 系候选簇，按固定 ID 独立完成两次观测确认、预测、关联和滤波。
@@ -92,8 +97,8 @@ private:
     // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
     const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
 
-    // 用已预测的滤波器筛选同 ID 候选，仅用最优候选更新一次，返回更新结果或失败原因。
-    TrackStep associateAndUpdate(KalmanFilter& kf, const std::vector<const Cluster*>& candidates,
+    // 对同 ID 候选做门控，再决定更新、接管或仅预测，返回处理结果。
+    TrackStep associateAndUpdate(Tracker& track, const std::vector<const Cluster*>& candidates,
                                  TrackDebug* debug) const;
 
     // 按 ID 检查位置，越界只清空这条轨迹，不能改成另一个 ID。

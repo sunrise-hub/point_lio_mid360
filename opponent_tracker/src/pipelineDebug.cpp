@@ -24,6 +24,9 @@ const char* describe(TrackStep step) {
         case TrackStep::InvalidDistance: return "协方差或距离无效";
         case TrackStep::Gated: return "马氏门控拒绝";
         case TrackStep::UpdateFailed: return "滤波更新失败";
+        case TrackStep::Recovered: return "B 漏检接管，重建主轨";
+        case TrackStep::ReplacedStatic: return "C 固定物让位，重建主轨";
+        case TrackStep::StaticRejected: return "排除独立固定物，仅预测";
         case TrackStep::Updated: return "关联成功";
     }
     return "未知";
@@ -102,6 +105,9 @@ void PipelineDebug::logTracks(const TrackerDebug& info, bool periodic) {
             text << std::fixed << std::setprecision(3) << " 最小d²=" << *t.min_d2
                  << " 门限=" << info.gate_d2 << " 通过=" << t.passed;
         }
+        if (t.static_rejected) text << " 固定物排除=" << t.static_rejected;
+        if (t.has_moved) text << " 曾运动";
+        if (t.stationary) text << " 疑似固定物";
         if (t.missed) text << " 连续漏检=" << t.missed;
         if (t.reset) text << " " << resetReason(*t.reset);
         RCLCPP_INFO(logger_, "Tracker %s", text.str().c_str());

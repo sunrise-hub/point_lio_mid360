@@ -159,8 +159,15 @@ private:
         config.max_mahalanobis_distance = declare_parameter<double>("tracker.max_mahalanobis_distance", config.max_mahalanobis_distance);
         config.publish_timeout_s = declare_parameter("tracker.publish_timeout_s", config.publish_timeout_s);
         config.reset_timeout_s = declare_parameter("tracker.reset_timeout_s", config.reset_timeout_s);
-        RCLCPP_INFO(get_logger(), "Tracker 停止发布 %.3f s，清空轨迹 %.3f s，越界立即重置",
-                    config.publish_timeout_s, config.reset_timeout_s);
+        auto& c = config.candidate;
+        c.motion_distance_m = declare_parameter("tracker.motion_distance_m", c.motion_distance_m);
+        c.stationary_time_s = declare_parameter("tracker.stationary_time_s", c.stationary_time_s);
+        c.takeover_delay_s = declare_parameter("tracker.takeover_delay_s", c.takeover_delay_s);
+        c.takeover_origin_m = declare_parameter("tracker.takeover_origin_m", c.takeover_origin_m);
+        RCLCPP_INFO(get_logger(), "Tracker 停发 %.3f s，重置 %.3f s，越界立即重置，运动 %.2f m，"
+                    "静止 %.2f s，漏检接管等待 %.2f s，起点距离上限 %.2f m",
+                    config.publish_timeout_s, config.reset_timeout_s, c.motion_distance_m,
+                    c.stationary_time_s, c.takeover_delay_s, c.takeover_origin_m);
         return config;
     }
 
@@ -240,15 +247,18 @@ private:
         config.transfer_red = readRect("extraction.transfer.red");
         config.transfer_blue = readRect("extraction.transfer.blue");
         config.transfer_surface_z = declare_parameter<double>("extraction.transfer.surface_z");
+        const double margin = declare_parameter("extraction.tower_exclusion_margin", 0.0);
+        RCLCPP_INFO(get_logger(), "车辆 ROI 建塔区剔除余量 %.3f m", margin);
         const char* names[] = {
-            "red_store", "blue_store", "north_public", "south_public",
-            "l1_1", "l1_2", "l1_3", "l1_4", "l1_share_1", "l1_share_2",
-            "l2_1", "l2_2", "l2_3", "l2_4"
+            "red_store", "blue_store", "north_public", "south_public", "l1_share_1", "l1_share_2"
         };
-        static_assert(std::size(names) == config.exclude.size());
-        for (std::size_t i = 0; i < config.exclude.size(); ++i) {
-            config.exclude[i] = readRect(std::string("extraction.exclude.") + names[i]);
-        }
+        const char* towers[] = {"l1_1", "l1_2", "l1_3", "l1_4", "l2_1", "l2_2", "l2_3", "l2_4"};
+        static_assert(std::size(names) + std::size(towers) == config.exclude.size());
+        std::size_t index = 0;
+        for (const auto* name : names)
+            config.exclude[index++] = readRect(std::string("extraction.exclude.") + name);
+        for (const auto* name : towers)
+            config.exclude[index++] = FieldRegions::towerExclusion(readRect(std::string("extraction.exclude.") + name), margin);
         config.ground_red = readRect("extraction.regions.ground_red");
         config.ground_blue = readRect("extraction.regions.ground_blue");
         config.total_l1 = readRect("extraction.regions.total_l1");

@@ -12,6 +12,12 @@ FieldRegions::FieldRegions(const FieldConfig& config, bool isRed)
     }
 }
 
+Rect FieldRegions::towerExclusion(const Rect& tower, double margin) {
+    if (!std::isfinite(margin) || margin < 0)
+        throw std::invalid_argument("extraction.tower_exclusion_margin 必须为非负有限数");
+    return Rect(tower.min_x - margin, tower.min_y - margin, tower.max_x + margin, tower.max_y + margin);
+}
+
 RoiClouds FieldRegions::roiProcess(const CloudT& input, float block_min_z) const {
     RoiClouds roi;
     roi.vehicles->reserve(input.size());

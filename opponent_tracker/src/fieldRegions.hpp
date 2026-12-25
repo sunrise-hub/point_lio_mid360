@@ -28,6 +28,9 @@ public:
     // 根据比赛阵营选定己方传递区，红蓝双方使用同一份场地坐标。
     FieldRegions(const FieldConfig& config, bool isRed);
 
+    // 输入建塔区和单侧定位余量，返回仅供车辆 ROI 使用的剔除矩形。
+    static Rect towerExclusion(const Rect& tower, double margin);
+
     // 分流差分点云，己方传递区仅保留达到块最低绝对高度的点，车辆始终排除两侧传递区。
     RoiClouds roiProcess(const CloudT& input, float block_min_z) const;
 

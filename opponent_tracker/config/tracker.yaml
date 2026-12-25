@@ -27,6 +27,12 @@ vehicle_tracker_node:
       publish_timeout_s: 0.35  # 距最后有效观测达到该时间，停止输出该 ID，内部仍可关联
       reset_timeout_s: 1.0     # 同一起点计时，达到后重新等待两次确认。越界立即清空
 
+      # 约 10 Hz 点云下的试验初值。停车保留运动记录，首次静止仍可初始化。
+      motion_distance_m: 0.32  # 连续运动窗口的最小净位移 (m)
+      stationary_time_s: 2.0  # 从未确认运动的主轨，至少观测这么久才可能让位 (s)
+      takeover_delay_s: 0.45  # B 漏检接管还须已停发、连续漏检且有唯一可靠备选 (s)
+      takeover_origin_m: 0.65  # 备选出现位置与末次主轨观测的最大距离 (m)
+
     # 安装角与所用的 br_dt35_pointlio 或 tr_dt35_pointlio 启动配置保持一致。
     body_transform:
       mount_rpy_deg: [0.0, 0.0, 90.55]  # 安装角，不含底盘轴系的 -90° 重映射
@@ -96,6 +102,7 @@ vehicle_tracker_node:
         blue: [-1.8, -4.0, -0.8, -3.0]
         surface_z: 0.6
 
+      tower_exclusion_margin: 0.05  # 仅 L1/L2 共 8 个建塔区每侧外扩 (m)，0 恢复原范围
       exclude:
         red_store:   [4.5, 3.5, 5.5, 5.5]
         blue_store:  [4.5, -5.5, 5.5, -3.5]

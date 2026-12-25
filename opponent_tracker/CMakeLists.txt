@@ -19,7 +19,7 @@ find_package(visualization_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(vehicle_tracking_interfaces REQUIRED)
 
-add_library(tracking_core STATIC src/vehicleTracker.cpp src/kalmanFilter.cpp)
+add_library(tracking_core STATIC src/candidateManager.cpp src/vehicleTracker.cpp src/kalmanFilter.cpp)
 target_compile_features(tracking_core PUBLIC cxx_std_17)
 ament_target_dependencies(tracking_core pcl_conversions vehicle_tracking_interfaces)
 
