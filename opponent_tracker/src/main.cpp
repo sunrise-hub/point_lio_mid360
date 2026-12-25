@@ -64,8 +64,8 @@
 class VehicleTrackingNode : public rclcpp::Node {
 public:
     VehicleTrackingNode() : Node("vehicle_tracker_node"),
-        debug_(*this), tracker_(readTrackerConfig()),
-        is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_),
+        debug_(*this), is_red_(declare_parameter<bool>("isRed")), field_(readFieldConfig(), is_red_),
+        tracker_(readTrackerConfig(), [this](double x, double y) { return field_.vehicleIdAt(x, y); }),
         geometry_(readGeometryConfig(), field_.bounds(), field_.l1Bounds()),
         block_detector_(field_.ownTransfer(), field_.transferSurfaceZ(), readBlockConfig()) {
         //声明参数并存到成员
@@ -131,9 +131,9 @@ private:
     rclcpp::Publisher<TransferMsg>::SharedPtr transfer_pub_;
     PipelineDebug debug_;
     std::optional<ExtractionDisplay> display_;
-    VehicleTracker tracker_;
     const bool is_red_;
     const FieldRegions field_;
+    VehicleTracker tracker_;
     const FieldGeometry geometry_;
     const BlockDetector block_detector_;
     ClusterConfig vehicle_cluster_, block_cluster_;
@@ -146,7 +146,7 @@ private:
     std::string prior_map_path_;
     double publish_hz_ ;
 
-    // 从 YAML 读取跟踪参数；丢帧数先按有符号整数校验，避免负值转为巨大的 size_t。
+    // 两个时限都从最近一次成功观测的帧尾起算，单位为秒。
     TrackerConfig readTrackerConfig() {
         TrackerConfig config;
         config.tentative_gate_m = declare_parameter<double>("tracker.tentative_gate_m", config.tentative_gate_m);
@@ -157,10 +157,10 @@ private:
         config.min_measurement_variance = declare_parameter<double>("tracker.min_measurement_variance", config.min_measurement_variance);
         config.max_measurement_variance = declare_parameter<double>("tracker.max_measurement_variance", config.max_measurement_variance);
         config.max_mahalanobis_distance = declare_parameter<double>("tracker.max_mahalanobis_distance", config.max_mahalanobis_distance);
-        const int missed = declare_parameter<int>("tracker.max_missed_frame", config.max_missed_frame);
-        if (missed <= 0) throw std::invalid_argument("tracker.max_missed_frame 必须为正整数");
-        config.max_missed_frame = missed;
-        config.cloud_hz = declare_parameter<double>("tracker.cloud_hz", config.cloud_hz);
+        config.publish_timeout_s = declare_parameter("tracker.publish_timeout_s", config.publish_timeout_s);
+        config.reset_timeout_s = declare_parameter("tracker.reset_timeout_s", config.reset_timeout_s);
+        RCLCPP_INFO(get_logger(), "Tracker 停止发布 %.3f s，清空轨迹 %.3f s，越界立即重置",
+                    config.publish_timeout_s, config.reset_timeout_s);
         return config;
     }
 
@@ -346,7 +346,8 @@ private:
         vehicle_tracking_interfaces::msg::TrackedVehicles msg;
         msg.header.stamp = stamp;
         msg.header.frame_id = "map";
-        for (const auto& target : tracker_.snapshot(stamp.seconds())) {
+        TrackerDebug info;
+        for (const auto& target : tracker_.snapshot(stamp.seconds(), debug_.tracker ? &info : nullptr)) {
             auto& vehicle = msg.vehicles.emplace_back();
             vehicle.header = msg.header;
             vehicle.id = target.id;
@@ -354,6 +355,7 @@ private:
             vehicle.y = target.y;
             vehicle.age_since_update = target.age_since_update;
         }
+        if (debug_.tracker) debug_.logSnapshotResets(info);
         // 无有效目标时也发布空数组，避免下游继续使用上一次的位置。
         publisher_->publish(msg);
         if (display_) display_->publishTracks(msg);

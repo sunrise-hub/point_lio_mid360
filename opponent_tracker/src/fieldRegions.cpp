@@ -36,18 +36,16 @@ RoiClouds FieldRegions::roiProcess(const CloudT& input, float block_min_z) const
     return roi;
 }
 
-// 这里的判断逻辑很简单，只要在L1区域就认为是对方的BR，其他情况根据是否在自家地面区域来判断是自家TR还是对方TR。有一个情况没有覆盖到，就是一开始Br是在地面的，这样子无法得到br的正确id.（不过这种情况下，决策应该也不需要吧）
+// 观测和预测共用区域规则。剔除区只在点云 ROI 阶段使用，不是车辆活动边界。
+int FieldRegions::vehicleIdAt(double x, double y) const {
+    if (!bounds().contains(x, y)) return -1;
+    if (config_.total_l1.contains(x, y)) return vehicle_ids::BR_OTHER;
+    const bool red = config_.ground_red.contains(x, y);
+    const bool blue = config_.ground_blue.contains(x, y);
+    if (red == blue) return -1;  // 地面中线或未覆盖的区域无法唯一判定阵营。
+    return red == isRed_ ? vehicle_ids::TR_SELF : vehicle_ids::TR_OTHER;
+}
+
 void FieldRegions::setClusterId(std::vector<Cluster>& clusters) const {
-    for (auto& cluster : clusters) {
-        const float x = cluster.mean_x, y = cluster.mean_y;
-        if (config_.total_l1.contains(x, y)) {
-            cluster.id = vehicle_ids::BR_OTHER;
-            continue;
-        }
-        const bool red = config_.ground_red.contains(x, y);
-        const bool blue = config_.ground_blue.contains(x, y);
-        // 中线或未覆盖的区域无法唯一判定阵营。
-        if (red == blue) cluster.id = -1;
-        else cluster.id = (red == isRed_) ? vehicle_ids::TR_SELF : vehicle_ids::TR_OTHER;
-    }
+    for (auto& cluster : clusters) cluster.id = vehicleIdAt(cluster.mean_x, cluster.mean_y);
 }

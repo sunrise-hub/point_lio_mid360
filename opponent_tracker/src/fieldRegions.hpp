@@ -34,6 +34,9 @@ public:
     // 返回传递区台面在 map 系下的高度 (m)。
     double transferSurfaceZ() const { return config_.transfer_surface_z; }
 
+    // 按 map 平面位置返回所属车辆 ID。场外或无法区分阵营时返回 -1，L1 包含双方。
+    int vehicleIdAt(double x, double y) const;
+
     // 根据簇均值和阵营填写车辆 ID，L1 优先。
     void setClusterId(std::vector<Cluster>& clusters) const;
 

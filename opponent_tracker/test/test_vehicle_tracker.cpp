@@ -132,7 +132,10 @@ TEST(VehicleTracker, DoesNotFuseInitializationFrameTwiceAndRejectsOutliers) {
 }
 
 TEST(VehicleTracker, EmptyAndRejectedFramesProduceSamePredictionAndGate) {
-    VehicleTracker empty, rejected;
+    // 本例需要在 0.6 s 未更新时比较两个预测位置。
+    TrackerConfig config;
+    config.publish_timeout_s = 0.8;
+    VehicleTracker empty(config), rejected(config);
     for (int i = 0; i < 15; ++i) {
         empty.update({observation(0)}, 1 + 0.1 * i);
         rejected.update({observation(0)}, 1 + 0.1 * i);
@@ -171,9 +174,7 @@ TEST(VehicleTracker, FlatFaceUsesNoiseFloorForBothAssociationAndUpdate) {
 }
 
 TEST(VehicleTracker, OutOfOrderOrDuplicateDoesNotFuseOrCountMisses) {
-    TrackerConfig config;
-    config.max_missed_frame = 2;
-    VehicleTracker tracker(config);
+    VehicleTracker tracker;
     startTrack(tracker);
     tracker.update({observation(0.12)}, 1.2);
     const double x = tracker.snapshot(1.2).at(0).x;
@@ -188,24 +189,80 @@ TEST(VehicleTracker, OutOfOrderOrDuplicateDoesNotFuseOrCountMisses) {
     EXPECT_EQ(tracker.snapshot(1.1).size(), 1u);
 }
 
-TEST(VehicleTracker, MissingLimitAndInputSilenceRequireNewConfirmation) {
-    TrackerConfig config;
-    config.max_missed_frame = 2;
-    VehicleTracker tracker(config);
+TEST(VehicleTracker, PublicationStopsButOneObservationCanResumeBeforeReset) {
+    VehicleTracker tracker;
     startTrack(tracker);
-    tracker.update({}, 1.15);
-    EXPECT_EQ(tracker.snapshot(1.15).size(), 1u);
-    tracker.update({}, 1.2);
-    EXPECT_TRUE(tracker.snapshot(1.2).empty());
-    tracker.update({observation(1)}, 1.3);
-    EXPECT_TRUE(tracker.snapshot(1.3).empty());
-    tracker.update({observation(1)}, 1.4);
-    EXPECT_EQ(tracker.snapshot(1.4).size(), 1u);
-    EXPECT_TRUE(tracker.snapshot(2).empty());
-    tracker.update({observation(1)}, 2.1);
-    EXPECT_TRUE(tracker.snapshot(2.1).empty());
-    tracker.update({observation(1)}, 2.2);
-    EXPECT_EQ(tracker.snapshot(2.2).size(), 1u);
+    // 即便帧率很高，漏检次数也不应提前重置或延长有效期。
+    for (int k = 1; k <= 40; ++k) tracker.update({}, 1.1 + k * 0.005);
+    EXPECT_EQ(tracker.snapshot(1.449).size(), 1u);
+    EXPECT_TRUE(tracker.snapshot(1.1 + 0.35).empty());
+    tracker.update({observation(5)}, 1.6);
+    EXPECT_TRUE(tracker.snapshot(1.6).empty());
+    TrackerDebug info;
+    tracker.update({observation(0)}, 1.8, &info);
+    EXPECT_EQ(info.tracks[0].step, TrackStep::Updated);
+    EXPECT_EQ(tracker.snapshot(1.8).size(), 1u);
+}
+
+TEST(VehicleTracker, TimeoutFromLastObservationRequiresTwoFreshObservations) {
+    for (bool with_timer : {false, true}) {
+        VehicleTracker tracker;
+        startTrack(tracker);
+        TrackerDebug info;
+        if (with_timer) {
+            EXPECT_TRUE(tracker.snapshot(2.1, &info).empty());
+            EXPECT_EQ(info.tracks[0].reset, TrackReset::Timeout);
+        }
+        tracker.update({observation(0)}, 2.1, &info);
+        EXPECT_EQ(info.tracks[0].reset.has_value(), !with_timer);
+        EXPECT_EQ(info.tracks[0].step, TrackStep::First);
+        EXPECT_TRUE(tracker.snapshot(2.1).empty());
+        tracker.update({observation(0)}, 2.2);
+        EXPECT_EQ(tracker.snapshot(2.2).size(), 1u);
+    }
+}
+
+TEST(VehicleTracker, BoundaryClearsOnlyCrossingIdAtFrameOrTimerEvenWhenHidden) {
+    for (double timer : {0.0, 1.4, 1.7}) {
+        VehicleTracker tracker({}, [](double x, double) { return x <= 0.3 ? 0 : 1; });
+        TrackerDebug info;
+        const std::vector<Cluster> frame{observation(0), observation(1, 1)};
+        tracker.update(frame, 1.0);
+        tracker.update(frame, 1.1);
+        tracker.update({observation(0.2), observation(1, 1)}, 1.2);
+        ASSERT_EQ(tracker.snapshot(1.2).size(), 2u);
+        if (timer > 0) {
+            const auto targets = tracker.snapshot(timer, &info);
+            EXPECT_EQ(info.tracks[0].reset, TrackReset::OutsideRegion);
+            EXPECT_FALSE(info.tracks[1].reset);
+            if (timer < 1.55) {
+                ASSERT_EQ(targets.size(), 1u);
+                EXPECT_EQ(targets.front().id, 1);
+            } else {
+                EXPECT_TRUE(targets.empty());
+            }
+        }
+        tracker.update(frame, 1.75, &info);
+        if (timer == 0.0) {
+            EXPECT_EQ(info.tracks[0].reset, TrackReset::OutsideRegion);
+        }
+        EXPECT_EQ(info.tracks[0].step, TrackStep::First);
+        EXPECT_EQ(info.tracks[1].step, TrackStep::Updated);
+        EXPECT_EQ(tracker.snapshot(1.75).size(), 1u);
+        tracker.update(frame, 1.85);
+        EXPECT_EQ(tracker.snapshot(1.85).size(), 2u);
+    }
+}
+
+TEST(VehicleTracker, RejectsInvalidTimeouts) {
+    TrackerConfig c;
+    c.publish_timeout_s = 0;
+    EXPECT_THROW(VehicleTracker{c}, std::invalid_argument);
+    c.publish_timeout_s = 0.35;
+    c.reset_timeout_s = 0.3;
+    EXPECT_THROW(VehicleTracker{c}, std::invalid_argument);
+    c.reset_timeout_s = NAN;
+    EXPECT_THROW(VehicleTracker{c}, std::invalid_argument);
 }
 
 TEST(VehicleTracker, InvalidMeasurementsAndParameters) {

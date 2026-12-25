@@ -24,8 +24,8 @@ vehicle_tracker_node:
       min_measurement_variance: 0.0025  # 量测方差下限 (m²)，试验值，对应标准差 5 cm
       max_measurement_variance: 0.04  # 量测方差上限 (m²)，试验值，对应标准差 20 cm
       max_mahalanobis_distance: 5.991  # 马氏距离的平方门限，不是米
-      max_missed_frame: 30  # 连续漏检上限，达到后重新等待两次观测确认
-      cloud_hz: 10.0  # 标称点云频率，断流时最长外推 max_missed_frame / cloud_hz 秒
+      publish_timeout_s: 0.35  # 距最后有效观测达到该时间，停止输出该 ID，内部仍可关联
+      reset_timeout_s: 1.0     # 同一起点计时，达到后重新等待两次确认。越界立即清空
 
     # 安装角与所用的 br_dt35_pointlio 或 tr_dt35_pointlio 启动配置保持一致。
     body_transform:

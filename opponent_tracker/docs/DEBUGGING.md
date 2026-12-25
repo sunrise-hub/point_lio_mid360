@@ -45,12 +45,14 @@ source install/setup.bash
 **整车一键启动**。首次使用需先构建所选的定位包，例如 `colcon build --packages-up-to br_dt35_pointlio opponent_tracker`。两个入口执行同一份 [启动脚本](../../start.bash)，以下命令只选一条，避免重复启动。
 
 ```bash
-~/point_lio/start.bash                          # 默认 BR，关闭 RViz 窗口
-TRACKER_RVIZ=true ~/point_lio/src/start.bash    # BR 和跟踪器 RViz
+~/point_lio/start.bash                          # 默认 BR，关闭跟踪器 RViz
+TRACKER_RVIZ=true ~/point_lio/src/start.bash    # BR，并打开跟踪器 RViz
 DT35_MODEL=tr ~/point_lio/src/start.bash        # 复现 TR 启动格和相应融合规则
 ```
 
-图形桌面依次打开 Livox、Point-LIO、定位、跟踪器、[定位监视器](../tools/localization_monitor.py) 五个终端。前两次等待各 3 秒，可设 `STARTUP_DELAY`。跟踪器显式读取源码 `config/tracker.yaml`。退出时逐个终端按 Ctrl+C。无图形终端时自动关闭 RViz，前四路日志写入 `~/ros2_logs/时间戳/`，在监视终端按 Ctrl+C 停止整组。
+图形桌面依次打开 Livox、Point-LIO、定位、跟踪器、[定位监视器](../tools/localization_monitor.py) 五个终端。前两次等待各 3 秒，可设 `STARTUP_DELAY`。跟踪器显式读取源码 `config/tracker.yaml`。启动脚本主终端出现提示后，直接输入 `stop` 并回车，脚本会停止所有节点并自动关闭其它终端，不需要再逐个按 Ctrl+C。无图形终端时自动关闭跟踪器 RViz，前四路日志写入 `~/ros2_logs/时间戳/`，同样在主终端输入 `stop` 停止整组。
+
+`TRACKER_RVIZ=true` 只控制 opponent_tracker 的 RViz。脚本仍将 Point-LIO 的 `rviz:=false` 固定关闭，以避免同时打开两套大点云显示造成卡顿。
 
 **只看定位**。上游已启动时，加载环境后运行 `python3 ~/point_lio/src/opponent_tracker/tools/localization_monitor.py br`，使用 TR 时末尾改为 `tr`。终端每秒最多刷新 5 次，显示每路最近收到的值，超过 1 秒无新消息标为断流。各行接收时间独立，不宜直接相减。
 
@@ -464,8 +466,9 @@ d² 无单位。只考虑 X 方向、Y 残差为 0 且两轴不相关时，偏�
 | `关联成功` | 最优候选已更新；`通过` 大于 1 时留意同物体分裂或不同物体竞争 |
 | `时间戳无效或未递增` | Tracker 忽略该帧，既不融合也不计漏检。检查重复发布和回放时间 |
 | `预测失败`、`协方差或距离无效`、`滤波更新失败` | 保留前后日志、输入、参数和时间戳，检查时间、量测和滤波数值。先不要通过放大门限掩盖问题 |
-| `连续漏检`、`漏检重置` | 已初始化轨迹未获得有效更新，累计至上限会重置 |
-| `超时重置` | 新点云到达时，旧轨迹已超过允许的无观测时长 |
+| `连续漏检` | 已初始化轨迹未获得有效更新，帧数只用于诊断 |
+| `超时重置` | 点云或定时器发现距离最后一次有效观测已达到重置时限 |
+| `越界重置` | 帧尾预测、滤波结果或定时器外推已离开本 ID 的区域。核对 06 的分类与场地边界 |
 | `ROS 时钟回退，重新等待两次观测确认` | 节点检测到 ROS 时间倒退，会清空轨迹。回放重启时可能出现 |
 
 ### 6.3 参数与调整顺序
@@ -481,7 +484,8 @@ d² 无单位。只考虑 X 方向、Y 残差为 0 且两轴不相关时，偏�
 | `process_acceleration_std` | `1.0 m/s²` | 更容许加减速，可能对量测抖动更敏感 |
 | `min_measurement_variance` / `max_measurement_variance` | `0.0025 / 0.04 m²` | 将簇内 X、Y 方差分别限制在上下限内作为 R。增大 R 通常降低量测更新权重，也会让同一残差的 d² 变小 |
 | `max_mahalanobis_distance` | `5.991` | d² 门限。增大后减少拒绝，也会放进更多错误候选 |
-| `max_missed_frame` / `cloud_hz` | `30 / 10.0` | 帧数上限和点云标称频率。两者之比决定最长无观测外推时间，当前为 3 s |
+| `publish_timeout_s` | `0.35 s` | 延长允许向决策和 RViz 输出预测位置的时间，不得超过重置时限 |
+| `reset_timeout_s` | `1.0 s` | 延长保留旧轨迹参与关联的时间，也可能增加误关联 |
 
 簇内点可能来自同一可见表面，存在共同偏差。当前 R 使用经过限制的点分布方差，未再除以点数。单帧点数多也可能只扫到一面。
 
@@ -505,9 +509,10 @@ vehicles:
   - {id: 0, x: 1.6, y: -4.0, age_since_update: 0.1}
 ```
 
-- `publish_hz=40.0` 对应约 25 ms 定时周期。滤波更新由点云驱动，定时器仅只读外推。06 和 07 的时间、位置允许不同。
+- `publish_hz=40.0` 对应约 25 ms 定时周期。滤波更新由点云驱动，定时器外推不推进滤波时间，但会清空超时或越界的轨迹。06 和 07 的时间、位置允许不同。
 - 尚未初始化或所有目标均失效时，仍发布 `vehicles: []`。短时漏检可以继续输出预测位置，年龄会增长。
-- 连续漏检达到 30 帧会重置。即使断流导致漏检帧数不增长，距上次观测达到 3 s 时，快照也会停止输出该 ID。重新确认需要两次有效观测。`cloud_hz` 只参与超时换算，修改它不会改变上游点云频率。
+- 两个时限都从最后一次成功初始化或更新的点云帧尾算起。达到 0.35 s 时，07 和决策数组中移除该 ID，仍可用一次成功关联恢复。达到 1.0 s 时清空，重新确认需要两次观测。旧配置的 `max_missed_frame` 和 `cloud_hz` 已由这两个秒数参数替代。
+- 即使已经停止输出，越界仍立即清空该 ID。BR 使用整个 L1，TR 使用对应阵营的地面，场外或无法唯一分类也会触发重置。点云剔除矩形不作为预测边界。越界当帧的合法候选可作为首次观测。
 
 <a id="transfer"></a>
 ## 7. BlockDetector、08 和 09
@@ -616,7 +621,11 @@ python3 ~/point_lio/src/opponent_tracker/tools/record_test.py \
   --seconds 60 --note '蓝方，B 位置，先静止再从近到远移动'
 ```
 
-脚本先读取运行参数，再启动录包。看到 `Recording...` 和所需话题的 `Subscribed to topic` 后，先静止几秒再做动作。默认按时间录 60 秒，10 Hz 时约 600 帧，发现话题和丢帧会影响实际数量。录制中可按一次 `Ctrl+C` 提前结束，等写盘和汇总完成。订阅调试图层会增加发布和写盘开销，建议每分钟预留至少 1 GB 空间，画图只在录完后执行。
+脚本先读取运行参数，再启动录包。看到 `Recording...` 和所需话题的 `Subscribed to topic` 后，先静止几秒再做动作。默认录 60 秒，10 Hz 时约 600 帧。**订阅成功不代表已有点云**，先确认跟踪终端有连续的“当前帧”日志。录制中可按一次 `Ctrl+C` 提前结束，等写盘和汇总完成。
+
+- **默认轻量模式（9 个话题）**：`/cloud_registered_body`、`/aft_mapped_to_init`、`/tf`、`/tf_static`、`/opponent_tracker/current`、`/opponent_tracker/roi`、`/opponent_tracker/clusters`、`/tracked_vehicles`、`/transfer_zone`。适合长时间录制，第 9.2 节可从输入重跑运动补偿到跟踪的全部流程。
+- **完整模式（原 17 个话题）**：在上述命令末尾加 `--full`，额外保存 `/livox/lidar`、`/livox/imu` 以及 `/opponent_tracker/` 下的 `dilation_removed`、`bg_diff`、`geometry_removed`、`transfer_roi`、`tracks`、`transfer`。要复查 Point-LIO 原始输入或现场实际删除了哪些点时使用。完整模式会增加调试图层发布和写盘开销。
+- 两种模式都不主动抽掉连续帧。只在录包端将点云和原始雷达订阅设为 Best Effort、队列深度 5，忙时可能漏帧，避免要求上游重传。TF 等其它话题仍由 rosbag2 适配。录完核对各话题计数、Body 最大帧尾间隔和 `frames.csv`，时间间隔也可能受上游影响。
 
 **整场连续采集**：将 `--seconds` 设为 `0`，保持终端打开，结束时按一次 `Ctrl+C`。例如每隔至少 0.5 秒选一帧做分析：
 
@@ -625,12 +634,14 @@ python3 ~/point_lio/src/opponent_tracker/tools/record_test.py \
   --seconds 0 --sample-ms 500 --note '蓝方，空场→B 位置静止→移动→两车交会'
 ```
 
-录制器约每 1 GiB 分一个 `.db3` 文件，不循环覆盖。每分钟打印累计时长、已写大小和分区剩余空间；每 2 秒检查一次可用空间，降至 5 GiB 或以下时停止录制并汇总。分卷不会减少总占用，可用 `--output` 指向空间更大的磁盘。回放时使用整个 `input/`，不要把单个分卷当作独立录包。长录包结束后汇总需要时间，看到写盘完成前不要关终端。
+约每 1 GiB 分卷，不循环覆盖。开始约 5 秒后、随后约每 10 秒打印分卷主文件大小和磁盘余量，不含尚未合并的 WAL。每 2 秒检查可用空间，降至 5 GiB 或以下时停止并汇总。可用 `--output` 指向空间更大的本地磁盘。
+
+**录制中不要查询 `.db3`、执行 `reindex` 或回放同一个包。** 进度只读取文件大小，不打开数据库。脚本启用 SQLite `resilient`（WAL），每个写缓冲上限 16 MiB。子进程退出后才汇总；若录包器异常退出，脚本会标记 `INCOMPLETE.txt`，缺少元数据时尝试重建索引，仍以非零状态退出。恢复不能补回未写入的帧。保留整个 `input/`，包括可能残留的 `-wal`、`-shm`，不要只复制 `.db3`。如果脚本本身也被强制终止，确认录包器已退出，复制完整目录后在缺少元数据的**副本**上运行 `ros2 bag reindex -s sqlite3 /副本路径/input`。
 
 每次新建 `~/point_lio/tracker_logs/日期_时间_微秒/`，可用 `--output` 更换父目录。等终端打印 `已保存` 后，检查各话题消息数和每帧点数中位数：
 
-- `input/`：rosbag2，含 `/livox/lidar`、`/livox/imu`、`/cloud_registered_body`、`/aft_mapped_to_init`、TF、下列 CSV 对应的中间点云、簇和轨迹标记、传递区标记及两个决策话题。录包器不额外抽点。
-- `frames.csv`：按帧尾 `end_ns` 对齐 `body`、`current`、`dilation_removed`、`bg_diff`、`geometry_removed`、`roi`、`transfer_roi` 点数。空白表示缺消息，`0` 表示收到了空云。原始 Livox 使用帧头时间，只存入录包，不按相同时间戳强行配对。
+- `input/`：可回放的 rosbag2，话题见上面的模式说明。`record_qos.yaml` 保存本次录包的订阅覆盖项。
+- `frames.csv`：按帧尾 `end_ns` 对齐 `body`、`current`、`dilation_removed`、`bg_diff`、`geometry_removed`、`roi`、`transfer_roi` 点数。空白表示未录该层或缺消息，`0` 表示收到了空云。完整模式下原始 Livox 使用帧头时间，只存入录包，不按相同时间戳强行配对。
 - `samples.csv`：从有 `body` 消息的帧中按帧尾时间筛选，默认相邻样本至少间隔 `500 ms`，`--sample-ms 1000` 表示至少 1 秒。只按时间抽取索引和点数，不按场景相似度去重，也不删原包里的点云。分析单帧检测先看这份清单，复查短时漏检、跟踪和运动补偿要回放连续帧。
 - `overview.png`：从 `current` 中均匀选取最多九帧，按高度着色的 map 俯视图。没有 `current` 时不生成，其他帧仍可从录包中读取。
 - `note.txt`、源码 `tracker.yaml`、实际参数 `actual_params.yaml` 和 `point_lio_params.yaml`、先验图 `prior.pcd`。参数或地图读取失败会告警，请手动补存。终端日志仍按第 1 节保留。
@@ -645,7 +656,7 @@ mkdir -p "$run"
 cp "$HOME/point_lio/src/opponent_tracker/config/tracker.yaml" "$run/tracker.yaml"
 ros2 param dump /vehicle_tracker_node > "$run/actual_params.yaml"
 echo "$run"
-ros2 bag record -o "$run/input" \
+ros2 bag record -s sqlite3 --storage-preset-profile resilient -o "$run/input" \
   /cloud_registered_body /aft_mapped_to_init /tf /tf_static \
   /tracked_vehicles /transfer_zone /rosout
 ```

@@ -25,7 +25,7 @@ struct Rect{
         : min_x(std::min(x1, x2)), max_x(std::max(x1, x2)),
           min_y(std::min(y1, y2)), max_y(std::max(y1, y2)) {}
 
-    bool contains(float x, float y) const { // 判断一个点是否在矩形框里面
+    bool contains(double x, double y) const { // 判断一个点是否在矩形框里面
         return x >= min_x && x <= max_x && y >= min_y && y <= max_y;
     }
 

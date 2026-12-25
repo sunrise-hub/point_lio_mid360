@@ -5,7 +5,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include "vehicleTracker.hpp"
 
-// 只在点云回调中使用。按处理阶段统计耗时，并把跟踪器的单帧诊断转为现场日志。
+// 点云回调统计处理耗时和关联结果，定时器只报告本次外推触发的重置。
 // 使用单调时钟计时，不改变传感器时间、滤波时间或决策消息。
 class PipelineDebug {
 public:
@@ -21,6 +21,9 @@ public:
     void mark(Stage stage);
     // 结束本帧统计，输出耗时和关联诊断，返回本帧是否需要打印点云摘要。
     bool finishFrame(const TrackerDebug& info);
+
+    // 输入发布时刻的诊断，仅在轨迹被清空时打印对应 ID 和原因。
+    void logSnapshotResets(const TrackerDebug& info) const;
 
     const bool enabled, rviz, tracker, transfer, timing;
 

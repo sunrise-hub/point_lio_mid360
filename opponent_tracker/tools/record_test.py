@@ -21,10 +21,15 @@ BODY = '/cloud_registered_body'
 PREFIX = '/opponent_tracker/'
 CLOUDS = {BODY: 'body', **{PREFIX + name: name for name in (
     'current', 'dilation_removed', 'bg_diff', 'geometry_removed', 'roi', 'transfer_roi')}}
+# 默认保存可重跑整个跟踪管线的输入、现场结果和预览。其它中间层可离线重算。
 TOPICS = [
-    '/livox/lidar', '/livox/imu', '/aft_mapped_to_init', '/tf', '/tf_static',
-    *CLOUDS, PREFIX + 'clusters', PREFIX + 'tracks', PREFIX + 'transfer',
+    BODY, '/aft_mapped_to_init', '/tf', '/tf_static',
+    PREFIX + 'current', PREFIX + 'roi', PREFIX + 'clusters',
     '/tracked_vehicles', '/transfer_zone',
+]
+FULL_TOPICS = TOPICS + [
+    '/livox/lidar', '/livox/imu', PREFIX + 'dilation_removed', PREFIX + 'bg_diff',
+    PREFIX + 'geometry_removed', PREFIX + 'transfer_roi', PREFIX + 'tracks', PREFIX + 'transfer',
 ]
 
 
@@ -41,15 +46,28 @@ def snapshot(run, node, filename):
     return params
 
 
-def record(run, seconds):
-    """原生录包器连续分卷；到时、空间不足或手动停止都先让它写完元数据。"""
+def record(run, seconds, topics):
+    """连续分卷；录制时只看文件大小，子进程完全退出后才能读库或重建索引。"""
+    bag = run / 'input'
+    # 只改录包端的大消息订阅。现场处理优先，慢盘时允许漏帧，不要求发布者重传。
+    # TF（尤其是 /tf_static 的 transient_local）保持 rosbag2 自动适配。
+    qos_path = run / 'record_qos.yaml'
+    qos_path.write_text(yaml.safe_dump({
+        topic: dict(history='keep_last', depth=5, reliability='best_effort', durability='volatile')
+        for topic in topics if topic in CLOUDS or topic == '/livox/lidar'
+    }))
     mode = f'录制 {seconds} 秒' if seconds else '连续录制'
-    print(f'开始{mode}，按 Ctrl+C 停止：{run}', flush=True)
+    print(f'开始{mode}（{len(topics)} 个话题），按 Ctrl+C 停止：{run}', flush=True)
+    print('录制中不要打开 .db3；等写盘结束后再检查帧数。', flush=True)
     start = time.monotonic()
-    next_report = 60
-    proc = subprocess.Popen(['ros2', 'bag', 'record', '-s', 'sqlite3', '-o', str(run / 'input'),
-                             '-b', str(SPLIT_BYTES), *TOPICS], stdin=subprocess.DEVNULL,
-                            start_new_session=True)
+    next_report, previous_size = 5, 0
+    # Humble 的 resilient 使用 WAL + synchronous=NORMAL，避免普通读事务阻塞提交。
+    # 每个写缓存最多 16 MiB（双缓冲），不使用默认的 100 MiB × 2。
+    proc = subprocess.Popen([
+        'ros2', 'bag', 'record', '-s', 'sqlite3', '--storage-preset-profile', 'resilient',
+        '--max-cache-size', str(16 * 1024**2), '--qos-profile-overrides-path', str(qos_path),
+        '-o', str(bag), '-b', str(SPLIT_BYTES), *topics,
+    ], stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         while proc.poll() is None:
             elapsed = time.monotonic() - start
@@ -60,10 +78,12 @@ def record(run, seconds):
                 print(f'剩余空间 {free / GIB:.2f} GiB，停止录制以保护磁盘。', flush=True)
                 break
             if elapsed >= next_report:
-                size = sum(p.stat().st_size for p in (run / 'input').glob('*.db3'))
-                print(f'已录 {elapsed:.0f} 秒，写入 {size / GIB:.2f} GiB，'
-                      f'剩余 {free / GIB:.2f} GiB', flush=True)
-                next_report += 60
+                size = sum(p.stat().st_size for p in bag.glob('*.db3'))
+                warning = '，主文件未增长，请检查输入和写盘' if size == previous_size else ''
+                print(f'已录 {elapsed:.0f} 秒，分卷约 {size / 1024**2:.1f} MiB，'
+                      f'剩余 {free / GIB:.2f} GiB{warning}', flush=True)
+                previous_size = size
+                next_report += 10
             try:
                 proc.wait(timeout=min(2, seconds - elapsed) if seconds else 2)
             except subprocess.TimeoutExpired:
@@ -71,14 +91,31 @@ def record(run, seconds):
     except KeyboardInterrupt:
         print('正在结束录制，请等待写盘。', flush=True)
     finally:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
+        # 二次 Ctrl+C 不要打断子进程的 WAL 合并、元数据落盘。
+        previous = {sig: signal.signal(sig, signal.SIG_IGN)
+                    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        try:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
             proc.wait()
-    if proc.returncode or not (run / 'input/metadata.yaml').is_file():
-        raise SystemExit(f'录制未正常结束，请检查 {run}/input')
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+    metadata = bag / 'metadata.yaml'
+    incomplete = proc.returncode != 0 or not metadata.is_file()
+    if incomplete:
+        msg = f'录制异常结束（退出码 {proc.returncode}），只保留已写入的部分，末尾可能缺帧。'
+        (run / 'INCOMPLETE.txt').write_text(msg + '\n')
+        print(msg, file=sys.stderr, flush=True)
+        if not metadata.exists() and any(bag.glob('*.db3')):
+            print('录包进程已退出，尝试重建元数据。', flush=True)
+            subprocess.run(['ros2', 'bag', 'reindex', '-s', 'sqlite3', str(bag)], check=True)
+        if not metadata.is_file():
+            raise SystemExit(f'没有可汇总的录包，请检查 {bag}')
+    return not incomplete
 
 
-def summarize(run, sample_ms):
+def summarize(run, sample_ms, topics):
     """只读已保存的点云，按 stamp 配对；缺消息留空，区别于收到空云。"""
     import rosbag2_py
     from rclpy.serialization import deserialize_message
@@ -87,8 +124,8 @@ def summarize(run, sample_ms):
     metadata = yaml.safe_load((run / 'input/metadata.yaml').read_text())['rosbag2_bagfile_information']
     counts = {t['topic_metadata']['name']: t['message_count'] for t in metadata['topics_with_message_count']}
     print('各话题消息数：', counts, flush=True)
-    for topic in ['/livox/lidar', BODY, '/aft_mapped_to_init', '/tf', PREFIX + 'current', PREFIX + 'roi']:
-        if not counts.get(topic):
+    for topic in topics:
+        if topic != '/tf_static' and not counts.get(topic):
             print(f'警告：未录到 {topic}', file=sys.stderr)
     if not counts.get(BODY):
         raise SystemExit('缺少跟踪器输入，已保留录包，请检查话题后重录。')
@@ -129,6 +166,10 @@ def summarize(run, sample_ms):
                 last_sample = stamp
                 sample_count += 1
     print(f'samples.csv：保留 {sample_count} 个输入帧索引，最小间隔 {sample_ms} ms')
+    stamps = sorted(stamp for stamp, row in rows.items() if 'body' in row)
+    if len(stamps) > 1:
+        gap_ms = max(b - a for a, b in zip(stamps, stamps[1:])) / 1e6
+        print(f'body 帧尾最大间隔 {gap_ms:.1f} ms（含上游间隔和可能的漏帧）')
     for name in CLOUDS.values():
         sizes = [row[name] for row in rows.values() if name in row]
         if sizes:
@@ -163,13 +204,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seconds', type=int, default=60, help='默认 60 秒，0 表示持续录制到 Ctrl+C 或磁盘余量不足')
     parser.add_argument('--sample-ms', type=int, default=500, help='分析清单最小帧间隔，默认 500 ms，不影响原包')
+    parser.add_argument('--full', action='store_true', help='额外保存原始 Livox、IMU 和完整调试层，写盘负担较大')
     parser.add_argument('--note', default='', help='场景、动作和预期目标，写入 note.txt')
     parser.add_argument('--output', type=Path, default=Path.home() / 'point_lio/tracker_logs')
     args = parser.parse_args()
     if args.seconds < 0 or args.sample_ms < 0:
         parser.error('--seconds 和 --sample-ms 不能为负数')
     try:
-        import livox_ros_driver2.msg  # noqa: F401
+        if args.full:
+            import livox_ros_driver2.msg  # noqa: F401
         import vehicle_tracking_interfaces.msg  # noqa: F401
     except ImportError:
         parser.error('请先 source ROS 2、livox_ws 和 point_lio 的 setup.bash')
@@ -189,9 +232,13 @@ def main():
         print('警告：未复制先验地图，请另行保存本次使用的 PCD。', file=sys.stderr)
     # 录包器单独运行在新会话中，终止脚本时也要通知它正常收尾。
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    record(run, args.seconds)
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    topics = FULL_TOPICS if args.full else TOPICS
+    complete = record(run, args.seconds, topics)
     print('录包已写盘，正在汇总各分卷，长录包需要一些时间。', flush=True)
-    summarize(run, args.sample_ms)
+    summarize(run, args.sample_ms, topics)
+    if not complete:
+        raise SystemExit(f'仅恢复部分数据：{run}')
     print(f'已保存：{run}')
 
 

@@ -8,18 +8,22 @@
 // tracks_ 的下标就是接口约定的 ID，红蓝方映射只在提取器里处理。
 static_assert(vehicle_ids::TR_SELF == 0 && vehicle_ids::TR_OTHER == 1 && vehicle_ids::BR_OTHER == 2);
 
-VehicleTracker::VehicleTracker(TrackerConfig config) : config_(config) {
+VehicleTracker::VehicleTracker(TrackerConfig config, RegionLookup region)
+    : config_(config), region_(std::move(region)) {
     // 参数检验
     for (double value : {config.position_variance, config.velocity_variance, config.tentative_gate_m,
                          config.tentative_timeout_s, config.process_acceleration_std,
                          config.min_measurement_variance, config.max_measurement_variance,
-                         config.max_mahalanobis_distance, config.cloud_hz}) {
+                         config.max_mahalanobis_distance, config.publish_timeout_s, config.reset_timeout_s}) {
         if (!std::isfinite(value) || value <= 0) {
             throw std::invalid_argument("跟踪参数必须为有限正数");
         }
     }
-    if (config.max_missed_frame == 0 || config.min_measurement_variance > config.max_measurement_variance) {
-        throw std::invalid_argument("检查 tracker 的丢帧上限和量测方差上下限");
+    if (config.publish_timeout_s > config.reset_timeout_s) {
+        throw std::invalid_argument("tracker.publish_timeout_s 不能大于 tracker.reset_timeout_s");
+    }
+    if (config.min_measurement_variance > config.max_measurement_variance) {
+        throw std::invalid_argument("检查 tracker 的量测方差上下限");
     }
 }
 
@@ -116,9 +120,19 @@ TrackStep VehicleTracker::associateAndUpdate(KalmanFilter& kf, const std::vector
     return updated ? TrackStep::Updated : TrackStep::UpdateFailed;
 }
 
-bool VehicleTracker::expired(const Tracker& track, double time_s) const {
-    // 没有点云时 missed_frames 不再增长；用同一个丢帧预算限制最长外推时间。
-    return time_s - track.last_update_s >= config_.max_missed_frame / config_.cloud_hz;
+void VehicleTracker::resetIfExpired(std::size_t id, double time_s, TrackDebug* info) {
+    auto& track = tracks_[id];
+    if (track.kf.isInitialized() && time_s >= track.last_update_s + config_.reset_timeout_s) {
+        track = Tracker{};
+        if (info) info->reset = TrackReset::Timeout;
+    }
+}
+
+bool VehicleTracker::resetIfOutside(std::size_t id, double x, double y, TrackDebug* info) {
+    if (!region_ || region_(x, y) == static_cast<int>(id)) return false;
+    tracks_[id] = Tracker{};
+    if (info) info->reset = TrackReset::OutsideRegion;
+    return true;
 }
 
 void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s, TrackerDebug* debug) {
@@ -150,49 +164,58 @@ void VehicleTracker::update(const std::vector<Cluster>& clusters, double time_s,
         const auto& candidates = by_id[id];
         auto* info = debug ? &debug->tracks[id] : nullptr;
         if (info) info->candidates = candidates.size();
-        if (track.kf.isInitialized() && expired(track, time_s)) {
-            track = Tracker{};
-            if (info) info->reset = true;
+        resetIfExpired(id, time_s, info);
+        if (track.kf.isInitialized()) {
+            // 先检查帧尾预测，不能让新观测把已经越界的旧轨迹拉回来。
+            if (!track.kf.predictTo(time_s)) {
+                if (info) info->step = TrackStep::PredictionFailed;
+                continue;
+            }
+            const auto pos = track.kf.position();
+            resetIfOutside(id, pos.x(), pos.y(), info);
         }
         if (!track.kf.isInitialized()) {
+            // 重置当帧的合法候选可作为第一次观测，仍需下一次确认。
             const auto step = initialize(track, candidates, time_s, info);
             if (info) info->step = step;
-            // 第二次观测已用于设置初始状态，不能再用它更新，否则协方差会被压小。
             continue;
         }
 
-        // 空帧和候选全被拒绝都只做预测。每帧都推进，避免把多次短预测变成一次长预测。
-        if (!track.kf.predictTo(time_s)) {
-            if (info) info->step = TrackStep::PredictionFailed;
-            continue;
-        }
         const auto step = associateAndUpdate(track.kf, candidates, info);
         if (info) info->step = step;
         if (step == TrackStep::Updated) {
+            // 地面区域绕过 L1，两个合法位置融合后也可能落入 L1。
+            const auto pos = track.kf.position();
+            if (resetIfOutside(id, pos.x(), pos.y(), info)) {
+                if (info) info->matched_mean_z.reset();
+                continue;
+            }
             track.last_update_s = time_s;
             track.missed_frames = 0;
         } else {
-            ++track.missed_frames;
+            ++track.missed_frames;  // 仅用于诊断，重置不依赖点云帧率。
         }
         if (info) info->missed = track.missed_frames;
-        if (track.missed_frames >= config_.max_missed_frame) {
-            if (info) info->reset = true;
-            track = Tracker{};
-        }
     }
 }
 
-// 快照 用于发布
-std::vector<TrackedTarget> VehicleTracker::snapshot(double time_s) const {
+std::vector<TrackedTarget> VehicleTracker::snapshot(double time_s, TrackerDebug* debug) {
+    if (debug) *debug = {};
     std::vector<TrackedTarget> targets;
+    if (!std::isfinite(time_s)) return targets;
     for (std::size_t id = 0; id < tracks_.size(); ++id) {
+        auto* info = debug ? &debug->tracks[id] : nullptr;
+        resetIfExpired(id, time_s, info);
         const auto& track = tracks_[id];
-        if (!track.kf.isInitialized() || expired(track, time_s)) continue;
-        // 只读外推：40 Hz 发布不能把 10 Hz 量测使用的滤波器提前推进到未来。
+        if (!track.kf.isInitialized()) continue;
+        // 只外推副本，避免 40 Hz 定时器把滤波时间推到下一帧点云之前。
         const auto estimate = track.kf.propagatedTo(time_s);
         if (!estimate) continue;
-        targets.push_back({static_cast<std::uint8_t>(id), estimate->state(0), estimate->state(1),
-                           time_s - track.last_update_s});
+        const double x = estimate->state(0), y = estimate->state(1);
+        // 即使已停止发布，保留期间的越界也要立即重置。
+        if (resetIfOutside(id, x, y, info)) continue;
+        if (time_s >= track.last_update_s + config_.publish_timeout_s) continue;
+        targets.push_back({static_cast<std::uint8_t>(id), x, y, time_s - track.last_update_s});
     }
     return targets;
 }

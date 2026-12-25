@@ -230,6 +230,11 @@ TEST(Extraction, SwapsGroundIdsOnlyAndKeepsL1Priority) {
         EXPECT_EQ(clusters[1].id, red ? vehicle_ids::TR_OTHER : vehicle_ids::TR_SELF);
         EXPECT_EQ(clusters[2].id, vehicle_ids::BR_OTHER);
         EXPECT_EQ(clusters[3].id, -1);
+        EXPECT_EQ(field.vehicleIdAt(3.0, -2), vehicle_ids::BR_OTHER);
+        EXPECT_EQ(field.vehicleIdAt(3.0, 2), vehicle_ids::BR_OTHER);
+        EXPECT_EQ(field.vehicleIdAt(3.00000001, -2), red ? vehicle_ids::TR_OTHER : vehicle_ids::TR_SELF);
+        EXPECT_EQ(field.vehicleIdAt(-5.51, 1), -1);
+        EXPECT_EQ(field.vehicleIdAt(4, 0), -1);
     }
 }
 

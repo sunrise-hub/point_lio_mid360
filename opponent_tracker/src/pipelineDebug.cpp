@@ -5,6 +5,12 @@
 #include <stdexcept>
 
 namespace {
+constexpr const char* names[] = {"TR_SELF", "TR_OTHER", "BR_OTHER"};
+
+const char* resetReason(TrackReset reason) {
+    return reason == TrackReset::OutsideRegion ? "越界重置" : "超时重置";
+}
+
 const char* describe(TrackStep step) {
     switch (step) {
         case TrackStep::Ignored: return "时间戳无效或未递增";
@@ -76,8 +82,14 @@ bool PipelineDebug::finishFrame(const TrackerDebug& info) {
     return periodic;
 }
 
+void PipelineDebug::logSnapshotResets(const TrackerDebug& info) const {
+    for (std::size_t id = 0; id < info.tracks.size(); ++id) {
+        const auto reason = info.tracks[id].reset;
+        if (reason) RCLCPP_INFO(logger_, "Tracker %s 定时器%s", names[id], resetReason(*reason));
+    }
+}
+
 void PipelineDebug::logTracks(const TrackerDebug& info, bool periodic) {
-    static constexpr const char* names[] = {"TR_SELF", "TR_OTHER", "BR_OTHER"};
     if (periodic && info.unclassified) RCLCPP_INFO(logger_, "Tracker 未分类簇=%zu", info.unclassified);
     for (std::size_t id = 0; id < info.tracks.size(); ++id) {
         const auto& t = info.tracks[id];
@@ -91,7 +103,7 @@ void PipelineDebug::logTracks(const TrackerDebug& info, bool periodic) {
                  << " 门限=" << info.gate_d2 << " 通过=" << t.passed;
         }
         if (t.missed) text << " 连续漏检=" << t.missed;
-        if (t.reset) text << (t.missed ? " 漏检重置" : " 超时重置");
+        if (t.reset) text << " " << resetReason(*t.reset);
         RCLCPP_INFO(logger_, "Tracker %s", text.str().c_str());
     }
 }
