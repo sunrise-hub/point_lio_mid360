@@ -26,6 +26,7 @@ const char* describe(TrackStep step) {
         case TrackStep::UpdateFailed: return "滤波更新失败";
         case TrackStep::Recovered: return "B 漏检接管，重建主轨";
         case TrackStep::ReplacedStatic: return "C 固定物让位，重建主轨";
+        case TrackStep::InitStaticRejected: return "排除独立固定物，等待初始化";
         case TrackStep::StaticRejected: return "排除独立固定物，仅预测";
         case TrackStep::Updated: return "关联成功";
     }
@@ -96,7 +97,7 @@ void PipelineDebug::logTracks(const TrackerDebug& info, bool periodic) {
     if (periodic && info.unclassified) RCLCPP_INFO(logger_, "Tracker 未分类簇=%zu", info.unclassified);
     for (std::size_t id = 0; id < info.tracks.size(); ++id) {
         const auto& t = info.tracks[id];
-        if (!periodic && !t.reset && previous_[id] == t.step) continue;
+        if (!periodic && !t.reset && !t.preferred_continuity && previous_[id] == t.step) continue;
         previous_[id] = t.step;
         std::ostringstream text;
         text << names[id] << " " << describe(t.step) << " 候选=" << t.candidates;
@@ -105,6 +106,7 @@ void PipelineDebug::logTracks(const TrackerDebug& info, bool periodic) {
             text << std::fixed << std::setprecision(3) << " 最小d²=" << *t.min_d2
                  << " 门限=" << info.gate_d2 << " 通过=" << t.passed;
         }
+        if (t.preferred_continuity) text << " 门内延续原簇";
         if (t.static_rejected) text << " 固定物排除=" << t.static_rejected;
         if (t.has_moved) text << " 曾运动";
         if (t.stationary) text << " 疑似固定物";

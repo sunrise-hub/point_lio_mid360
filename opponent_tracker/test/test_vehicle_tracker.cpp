@@ -397,6 +397,160 @@ TEST(VehicleTracker, TwoMovingAlternativesCannotReplaceStationaryTarget) {
     }
 }
 
+// 主轨从固定簇切到运动簇后丢失，固定簇在主轨重置前一直可见。
+VehicleTracker lostBesideStatic() {
+    auto tracker = stableTrack();
+    for (int i = 0; i <= 6; ++i)
+        tracker.update({observation(0), observation(2 + i * 0.06f)}, 3.1 + 0.1 * i);
+    for (int i = 1; i <= 9; ++i) tracker.update({observation(0)}, 3.7 + 0.1 * i);
+    return tracker;
+}
+
+TEST(VehicleTracker, StaticExclusionSurvivesTimerAndFrameResetButStillNeedsTwoNewObservations) {
+    for (bool timer : {false, true}) {
+        auto tracker = lostBesideStatic();
+        TrackerDebug debug;
+        if (timer) { EXPECT_TRUE(tracker.snapshot(4.7).empty()); }
+        tracker.update({observation(0)}, 4.7, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::InitStaticRejected);
+        EXPECT_EQ(debug.tracks[0].static_rejected, 1u);
+        auto car = observation(2);
+        car.mean_z = 1.25f;
+        tracker.update({observation(0), car}, 4.8, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::First);
+        EXPECT_TRUE(tracker.snapshot(4.8).empty());
+        car.mean_x += 0.1f;
+        tracker.update({observation(0), car}, 4.9, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::Initialized);
+        EXPECT_FLOAT_EQ(debug.tracks[0].matched_mean_z.value(), car.mean_z);
+        EXPECT_NEAR(tracker.snapshot(4.9).at(0).x, 2.1, 1e-5);
+    }
+}
+
+TEST(VehicleTracker, ExclusionExpiresAfterGapMotionOrClockReset) {
+    for (bool reset : {false, true}) {
+        auto tracker = lostBesideStatic();
+        if (reset) tracker.reset();
+        const double t = reset ? 1.0 : 5.7;
+        tracker.update({observation(0)}, t);
+        EXPECT_TRUE(tracker.snapshot(t).empty());
+        tracker.update({observation(0)}, t + 0.1);
+        EXPECT_EQ(tracker.snapshot(t + 0.1).size(), 1u);
+    }
+    auto tracker = lostBesideStatic();
+    for (int i = 0; i <= 7; ++i) tracker.update({observation(i * 0.06f)}, 4.7 + i * 0.1);
+    EXPECT_NEAR(tracker.snapshot(5.4).at(0).x, 0.42, 1e-5);
+}
+
+TEST(VehicleTracker, FixedSpotSurvivesFragmentationWithoutJoiningMotionTracks) {
+    auto tracker = lostBesideStatic();
+    TrackerDebug debug;
+    // 两个位置间距超过单步续接门限，仍属于同一已知固定物。
+    for (int i = 0; i < 8; ++i) {
+        tracker.update({observation(i % 2 ? -0.19f : 0.19f)}, 5.1 + i * 0.1, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::InitStaticRejected);
+        EXPECT_TRUE(tracker.snapshot(5.1 + i * 0.1).empty());
+    }
+    tracker.update({observation(0)}, 14.0, &debug);
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::First);
+}
+
+TEST(VehicleTracker, ContinuityRequiresThreeSharedObservationsAndEndsAtReset) {
+    CandidateManager history;
+    const CandidateConfig config;
+    Cluster car = observation(0), part = observation(0.4);
+    for (int i = 0; i <= 10; ++i) {
+        car.mean_x = i * 0.06f;
+        part.mean_x = car.mean_x + 0.4f;
+        history.update({&part, &car}, 0.1 * i, config);
+        if (i == 10) {
+            EXPECT_TRUE(history.continuesPrimary(1));
+            EXPECT_FALSE(history.continuesPrimary(0));
+        }
+        history.accept(1, Association::Normal, config);
+    }
+    history.resetPrimary();
+    history.update({&part, &car}, 1.1, config);
+    EXPECT_FALSE(history.continuesPrimary(1));
+}
+
+TEST(VehicleTracker, PreferContinuityOnlyWhenTwoGatedScoresAreClose) {
+    for (bool close : {true, false}) {
+        VehicleTracker tracker;
+        TrackerDebug debug;
+        for (int i = 0; i <= 20; ++i) tracker.update({observation(0.06f * i, 0, 0.0025f)}, 0.1 * i);
+        auto previous = observation(close ? 1.21f : 1.12f, 0, 0.0025f);
+        previous.mean_z = 0.8f;
+        tracker.update({observation(1.26f, 0, 0.0025f), previous}, 2.1, &debug);
+        EXPECT_EQ(debug.tracks[0].step, TrackStep::Updated);
+        EXPECT_EQ(debug.tracks[0].preferred_continuity, close);
+        EXPECT_FLOAT_EQ(debug.tracks[0].matched_mean_z.value(), close ? 0.8f : 0.f);
+    }
+}
+
+TEST(VehicleTracker, ReinitializationPrefersContinuingMotionOverCloserPair) {
+    auto tracker = stableTrack();
+    TrackerDebug debug;
+    for (int i = 1; i <= 11; ++i) {
+        tracker.update({observation(4), observation(2 + i * 0.06f)}, 3 + 0.1 * i, &debug);
+        if (i == 10) { EXPECT_EQ(debug.tracks[0].step, TrackStep::First); }
+    }
+    EXPECT_EQ(debug.tracks[0].step, TrackStep::Initialized);
+    EXPECT_TRUE(debug.tracks[0].has_moved);
+    EXPECT_NEAR(tracker.snapshot(4.1).at(0).x, 2.66, 1e-5);
+}
+
+TEST(VehicleTracker, StandingAloneCanReinitializeWithoutEvidenceOfAnotherMovingTarget) {
+    auto tracker = stableTrack();
+    for (int i = 1; i <= 25; ++i)
+        tracker.update({observation(0), observation(2)}, 3 + 0.1 * i);
+    for (int i = 1; i <= 10; ++i) tracker.update({observation(2)}, 5.5 + 0.1 * i);
+    EXPECT_TRUE(tracker.snapshot(6.5).empty());
+    tracker.update({observation(2)}, 6.6);
+    EXPECT_DOUBLE_EQ(tracker.snapshot(6.6).at(0).x, 2.0);
+}
+
+TEST(VehicleTracker, EarlySplitRequiresBriefAlignedMotion) {
+    enum Scenario { Aligned, Opposite, Long, Diverging };
+    for (auto scenario : {Aligned, Opposite, Long, Diverging}) {
+        SCOPED_TRACE(scenario);
+        auto tracker = stableTrack();
+        TrackerDebug debug;
+        const int overlap = scenario == Long ? 6 : 3;
+        bool recovered = false;
+        for (int i = 0; i <= overlap + 7; ++i) {
+            auto part = observation(i * 0.06f);
+            part.mean_y += 0.5f;
+            if (scenario == Diverging) part.mean_y += i * 0.08f;
+            std::vector<Cluster> frame{part};
+            if (i <= overlap) frame.push_back(observation((scenario == Opposite ? -1 : 1) * i * 0.06f));
+            tracker.update(frame, 3.1 + 0.1 * i, &debug);
+            if (debug.tracks[0].step == TrackStep::Recovered) {
+                EXPECT_GE(i - overlap, 5);
+                recovered = true;
+            }
+        }
+        EXPECT_EQ(recovered, scenario == Aligned);
+    }
+}
+
+TEST(VehicleTracker, SlidingFaceDoesNotDisplacePrimaryButConstantWidthMotionCan) {
+    for (bool along_x : {false, true}) {
+        for (bool sliding : {false, true}) {
+            auto tracker = stableTrack();
+            TrackerDebug debug;
+            for (int i = 0; i <= 6; ++i) {
+                auto face = observation(2, 0, 0.0001f);
+                const float width = 0.12f + (sliding ? 0.02f * i : 0.f);
+                (along_x ? face.mean_x : face.mean_y) += 0.06f * i;
+                (along_x ? face.variance_x : face.variance_y) = width * width;
+                tracker.update({face, observation(0)}, 3.1 + 0.1 * i, &debug);
+            }
+            EXPECT_EQ(debug.tracks[0].step, sliding ? TrackStep::Updated : TrackStep::ReplacedStatic);
+        }
+    }
+}
+
 TEST(VehicleTracker, RejectsInvalidTimeouts) {
     TrackerConfig c;
     c.publish_timeout_s = 0;

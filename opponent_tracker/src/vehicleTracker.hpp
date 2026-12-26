@@ -13,6 +13,8 @@
 struct InitialCandidate {
     double x;
     double y;
+    InitPriority priority;
+    std::size_t index;
 };
 
 // 每个固定 ID 独立维护一条轨迹，是否已初始化以 kf.isInitialized() 为准。
@@ -23,6 +25,9 @@ struct Tracker {
     double last_update_s = 0.0;  // 最近一次有效观测的时间，纯预测不刷新它
     std::vector<InitialCandidate> tentative_candidates;
     double tentative_time_s = 0.0;
+
+    // 超时或越界时丢弃滤波器和两次确认记录，保留同 ID 候选的短期历史。
+    void resetPrimary();
 };
 
 struct TrackedTarget {
@@ -36,7 +41,7 @@ struct TrackedTarget {
 enum class TrackStep {
     Ignored, Waiting, First, InitTimeout, InitTooFar, Initialized,
     NoCandidate, PredictionFailed, InvalidDistance, Gated, UpdateFailed, Updated,
-    Recovered, ReplacedStatic, StaticRejected
+    Recovered, ReplacedStatic, StaticRejected, InitStaticRejected
 };
 
 enum class TrackReset { Timeout, OutsideRegion };
@@ -45,6 +50,7 @@ struct TrackDebug {
     TrackStep step = TrackStep::Ignored;
     std::size_t candidates = 0, invalid = 0, passed = 0, missed = 0;
     bool has_moved = false, stationary = false;
+    bool preferred_continuity = false;
     std::size_t static_rejected = 0;
     std::optional<double> min_d2;
     std::optional<float> matched_mean_z;  // 仅本帧成功初始化或更新时提供给 RViz
@@ -94,8 +100,9 @@ private:
     TrackStep initialize(Tracker& track, const std::vector<const Cluster*>& candidates, double time_s,
                          TrackDebug* debug);
 
-    // 在上次和本次观测间寻找门限内最近的一对，返回当前候选，匹配失败返回空指针。
-    const InitialCandidate* selectConsistentCandidate( const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const;
+    // 返回两次观测门限内优先级最高、距离最近的当前候选，无匹配返回空指针。
+    const InitialCandidate* selectConsistentCandidate(const std::vector<InitialCandidate>& previous,
+                                                     const std::vector<InitialCandidate>& current) const;
 
     // 对同 ID 候选做门控，再决定更新、接管或仅预测，返回处理结果。
     TrackStep associateAndUpdate(Tracker& track, const std::vector<const Cluster*>& candidates,

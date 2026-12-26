@@ -34,16 +34,28 @@ void VehicleTracker::reset() {
     last_frame_s_.reset();
 }
 
-// 通过判断两次观测的距离 来判断
-const InitialCandidate* VehicleTracker::selectConsistentCandidate(const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const {
+void Tracker::resetPrimary() {
+    kf = KalmanFilter{};
+    missed_frames = 0;
+    last_update_s = 0;
+    tentative_candidates.clear();
+    tentative_time_s = 0;
+    history.resetPrimary();
+}
+
+const InitialCandidate* VehicleTracker::selectConsistentCandidate(
+    const std::vector<InitialCandidate>& previous, const std::vector<InitialCandidate>& current) const {
     const InitialCandidate* best = nullptr;
-    double best_distance_squared = config_.tentative_gate_m * config_.tentative_gate_m;
+    const double gate_squared = config_.tentative_gate_m * config_.tentative_gate_m;
+    double best_distance_squared = gate_squared;
     for (const auto& a : previous) {
         for (const auto& b : current) {
             const double dx = b.x - a.x;
             const double dy = b.y - a.y;
             const double distance_squared = dx * dx + dy * dy;
-            if (distance_squared <= best_distance_squared) {
+            if (distance_squared > gate_squared) continue;
+            if (!best || b.priority > best->priority ||
+                (b.priority == best->priority && distance_squared <= best_distance_squared)) {
                 best = &b;
                 best_distance_squared = distance_squared;
             }
@@ -59,7 +71,15 @@ TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Clu
     if (candidates.empty()) return TrackStep::Waiting;
     std::vector<InitialCandidate> current;
     current.reserve(candidates.size());
-    for (const auto* c : candidates) current.push_back({c->mean_x, c->mean_y});
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto priority = track.history.initPriority(i, config_.candidate);
+        if (priority == InitPriority::Excluded) {
+            if (debug) ++debug->static_rejected;
+            continue;
+        }
+        current.push_back({candidates[i]->mean_x, candidates[i]->mean_y, priority, i});
+    }
+    if (current.empty()) return TrackStep::InitStaticRejected;
 
     const InitialCandidate* match = nullptr;
     const bool first = track.tentative_candidates.empty();
@@ -76,10 +96,11 @@ TrackStep VehicleTracker::initialize(Tracker& track, const std::vector<const Clu
     track.kf.initialize(match->x, match->y, time_s, config_.position_variance,
                         config_.velocity_variance, config_.process_acceleration_std);
     track.last_update_s = time_s;
-    // current 与 candidates 顺序相同，显示确认初始化的这一帧所选簇的高度。
-    const auto index = static_cast<std::size_t>(match - current.data());
-    track.history.accept(index, false, config_.candidate);
-    if (debug) debug->matched_mean_z = candidates[index]->mean_z;
+    track.history.accept(match->index, Association::Normal, config_.candidate);
+    if (debug) {
+        debug->matched_mean_z = candidates[match->index]->mean_z;
+        debug->has_moved = track.history.hasMoved();
+    }
     track.tentative_candidates.clear();
     return TrackStep::Initialized;
 }
@@ -124,8 +145,19 @@ TrackStep VehicleTracker::associateAndUpdate(Tracker& track, const std::vector<c
         debug->static_rejected = rejected;
     }
     // A 默认沿用最小 d² 关联。先决定是否接管，再更新一次滤波器。
-    const auto best = std::min_element(filtered_clusters.begin(), filtered_clusters.end(),
+    auto best = std::min_element(filtered_clusters.begin(), filtered_clusters.end(),
         [](const Candidate& a, const Candidate& b) { return a.d2 < b.d2; });
+    // 只在门内且分数接近时保护持续关联，避免分裂出的新簇因一次小优势抢走主轨。
+    constexpr double continuity_margin_d2 = 1.4;
+    if (filtered_clusters.size() > 1 && !track.history.continuesPrimary(best->index)) {
+        for (auto it = filtered_clusters.begin(); it != filtered_clusters.end(); ++it) {
+            if (it->d2 <= best->d2 + continuity_margin_d2 && track.history.continuesPrimary(it->index)) {
+                best = it;
+                if (debug) debug->preferred_continuity = true;
+                break;
+            }
+        }
+    }
     const bool missed = best == filtered_clusters.end();
     const double now = kf.timestamp_s();
     const bool recover = missed && valid_distance && track.missed_frames + 1 >= 5 &&
@@ -138,7 +170,7 @@ TrackStep VehicleTracker::associateAndUpdate(Tracker& track, const std::vector<c
         // B/C 均用新簇重建，旧主轨的速度和协方差不能带过去。
         kf.initialize(c->mean_x, c->mean_y, now, config_.position_variance,
                       config_.velocity_variance, config_.process_acceleration_std);
-        track.history.accept(next, true, config_.candidate);
+        track.history.accept(next, missed ? Association::Recovery : Association::ReplaceStatic, config_.candidate);
         if (debug) debug->matched_mean_z = c->mean_z;
         return missed ? TrackStep::Recovered : TrackStep::ReplacedStatic;
     }
@@ -148,7 +180,7 @@ TrackStep VehicleTracker::associateAndUpdate(Tracker& track, const std::vector<c
     }
     const auto* c = candidates[best->index];
     if (!kf.update(c->mean_x, c->mean_y, now, best->rx, best->ry)) return TrackStep::UpdateFailed;
-    track.history.accept(best->index, false, config_.candidate);
+    track.history.accept(best->index, Association::Normal, config_.candidate);
     if (debug) debug->matched_mean_z = c->mean_z;
     return TrackStep::Updated;
 }
@@ -156,14 +188,14 @@ TrackStep VehicleTracker::associateAndUpdate(Tracker& track, const std::vector<c
 void VehicleTracker::resetIfExpired(std::size_t id, double time_s, TrackDebug* info) {
     auto& track = tracks_[id];
     if (track.kf.isInitialized() && time_s >= track.last_update_s + config_.reset_timeout_s) {
-        track = Tracker{};
+        track.resetPrimary();
         if (info) info->reset = TrackReset::Timeout;
     }
 }
 
 bool VehicleTracker::resetIfOutside(std::size_t id, double x, double y, TrackDebug* info) {
     if (!region_ || region_(x, y) == static_cast<int>(id)) return false;
-    tracks_[id] = Tracker{};
+    tracks_[id].resetPrimary();
     if (info) info->reset = TrackReset::OutsideRegion;
     return true;
 }
